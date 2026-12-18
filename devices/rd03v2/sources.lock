@@ -1,0 +1,5 @@
+openwrt openwrt/openwrt 76d6b7fdbf0bc84bc4c89158faed8fe33beaf1e3
+packages openwrt/packages 3a4f118a016af8a250fc77bb51b92aa2daf91f0a
+luci openwrt/luci 4bfd1102236f7f737da4257ca7f6e56146fc80f6
+nss ADCDS/nss-packages 57c0fa18f847f6cb23992ff3493c6a9131246f4c
+boards ADCDS/openwrt c36db6321c11595dc45a160cdab36b5c2d787744

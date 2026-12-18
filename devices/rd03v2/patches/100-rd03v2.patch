@@ -1,0 +1,869 @@
+diff --git a/package/boot/uboot-tools/uboot-envtools/files/qualcommax_ipq50xx b/package/boot/uboot-tools/uboot-envtools/files/qualcommax_ipq50xx
+index 7d49a65..d33daa7 100644
+--- a/package/boot/uboot-tools/uboot-envtools/files/qualcommax_ipq50xx
++++ b/package/boot/uboot-tools/uboot-envtools/files/qualcommax_ipq50xx
+@@ -40,6 +40,7 @@ yuncore,ax850)
+ 	ubootenv_add_mtd "0:APPSBLENV" "0x0" "0x10000" "0x10000"
+ 	;;
+ xiaomi,ax6000|\
++xiaomi,mi-router-ax3000t-v2|\
+ xiaomi,redmi-ax5400)
+ 	ubootenv_add_mtd "0:appsblenv" "0x0" "0x10000" "0x20000"
+ 	ubootenv_add_sys_mtd "bdata" "0x0" "0x10000" "0x20000"
+diff --git a/package/firmware/ath11k-firmware/Makefile b/package/firmware/ath11k-firmware/Makefile
+index 32ec67e..c21109d 100644
+--- a/package/firmware/ath11k-firmware/Makefile
++++ b/package/firmware/ath11k-firmware/Makefile
+@@ -89,10 +89,13 @@ define Package/ath11k-firmware-ipq5018-qcn6122/install
+ 	$(INSTALL_DATA) \
+ 		$(BUILD_DIR)/$(ATH11K_LEGACY_FW_SUBDIR)/ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1/*.* \
+ 		$(1)/lib/firmware/ath11k/IPQ5018/hw1.0/
++	$(LN) ./m3_fw.mdt $(1)/lib/firmware/ath11k/IPQ5018/hw1.0/m3_fw.mbn
++	$(LN) ./q6_fw.mdt $(1)/lib/firmware/ath11k/IPQ5018/hw1.0/q6_fw.mbn
+ 	$(INSTALL_DIR) $(1)/lib/firmware/ath11k/QCN6122/hw1.0
+ 	$(INSTALL_DATA) \
+ 		$(BUILD_DIR)/$(ATH11K_LEGACY_FW_SUBDIR)/ath11k-firmware/IPQ5018_QCN6122_QCN6122/hw1.0/2.7.0.1/WLAN.HK.2.7.0.1-01744-QCAHKSWPL_SILICONZ-1/qcn6122/*.* \
+ 		$(1)/lib/firmware/ath11k/QCN6122/hw1.0/
++	$(LN) ./m3_fw.mdt $(1)/lib/firmware/ath11k/QCN6122/hw1.0/m3_fw.mbn
+ endef
+ 
+ define Package/ath11k-firmware-ipq6018/install
+diff --git a/package/firmware/ipq-wifi/Makefile b/package/firmware/ipq-wifi/Makefile
+index 3bd3e48..b6ce621 100644
+--- a/package/firmware/ipq-wifi/Makefile
++++ b/package/firmware/ipq-wifi/Makefile
+@@ -13,6 +13,11 @@ PKG_FLAGS:=nonshared
+ 
+ include $(INCLUDE_DIR)/package.mk
+ 
++define Build/Prepare
++	$(call Build/Prepare/Default,)
++	$(CP) ./files/board-xiaomi_mi-router-ax3000t-v2.* $(PKG_BUILD_DIR)/
++endef
++
+ define Build/Compile
+ endef
+ 
+@@ -118,6 +123,7 @@ ALLWIFIBOARDS:= \
+ 	xiaomi_ax3600 \
+ 	xiaomi_ax6000 \
+ 	xiaomi_ax9000 \
++	xiaomi_mi-router-ax3000t-v2 \
+ 	xiaomi_redmi-ax5400 \
+ 	xunison_exigo-hub-d50-5g \
+ 	yuncore_ax830 \
+@@ -331,6 +337,7 @@ $(eval $(call generate-ipq-wifi-package,xiaomi_aiot-ac2350,Xiaomi AIoT AC2350))
+ $(eval $(call generate-ipq-wifi-package,xiaomi_ax3600,Xiaomi AX3600))
+ $(eval $(call generate-ipq-wifi-package,xiaomi_ax6000,Xiaomi AX6000))
+ $(eval $(call generate-ipq-wifi-package,xiaomi_ax9000,Xiaomi AX9000))
++$(eval $(call generate-ipq-wifi-package,xiaomi_mi-router-ax3000t-v2,Xiaomi Mi Router AX3000T v2))
+ $(eval $(call generate-ipq-wifi-package,xiaomi_redmi-ax5400,Xiaomi Redmi AX5400))
+ $(eval $(call generate-ipq-wifi-package,xunison_exigo-hub-d50-5g,Xunison Exigo Hub D50 5G))
+ $(eval $(call generate-ipq-wifi-package,yuncore_ax830,Yuncore AX830))
+diff --git a/target/linux/qualcommax/dts/ipq5018-mi-router-ax3000t-v2.dts b/target/linux/qualcommax/dts/ipq5018-mi-router-ax3000t-v2.dts
+new file mode 100644
+index 0000000..5d80168
+--- /dev/null
++++ b/target/linux/qualcommax/dts/ipq5018-mi-router-ax3000t-v2.dts
+@@ -0,0 +1,670 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++/dts-v1/;
++
++#include "ipq5018.dtsi"
++#include "ipq5018-ess.dtsi"
++#include "ipq5018-nss.dtsi"
++#include "ipq5018-qcn6122.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Xiaomi Mi Router AX3000T v2";
++	compatible = "xiaomi,mi-router-ax3000t-v2", "qcom,ipq5018";
++
++	aliases {
++		label-mac-device = &lan2;
++		led-boot = &led_system_blue;
++		led-failsafe = &led_system_yellow;
++		led-running = &led_system_blue;
++		led-upgrade = &led_system_yellow;
++		serial0 = &blsp1_uart1;
++	};
++
++	chosen {
++		bootargs-append = " ubi.mtd=rootfs root=/dev/ubiblock0_0 swiotlb=1 coherent_pool=512K";
++		stdout-path = "serial0:115200n8";
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		pinctrl-0 = <&button_pins>;
++		pinctrl-names = "default";
++
++		reset-button {
++			label = "reset";
++			gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++		};
++
++		wps-button {
++			label = "mesh";
++			gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_WPS_BUTTON>;
++		};
++	};
++
++	leds {
++		compatible = "pwm-leds";
++
++		led_system_blue: led-0 {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_POWER;
++			pwms = <&pwm 2 50000>;
++			max-brightness = <255>;
++		};
++
++		led_system_yellow: led-1 {
++			color = <LED_COLOR_ID_YELLOW>;
++			function = LED_FUNCTION_POWER;
++			pwms = <&pwm 3 50000>;
++			max-brightness = <255>;
++		};
++	};
++
++	reserved-memory {
++		q6_region_qcn6122_1: q6-region-qcn6122-1@4d200000 {
++			reg = <0x0 0x4d200000 0x0 0xd00000>;
++			no-map;
++		};
++
++		m3_dump_qcn6122_1: m3-dump-qcn6122-1@4df00000 {
++			reg = <0x0 0x4df00000 0x0 0x100000>;
++			no-map;
++		};
++	};
++};
++
++/*
++ * The NSS core's DDR region: 8 MiB, as stock reserves on this board
++ * (nss@40000000, 0x800000) and as the other 256 MiB boards here use,
++ * instead of the 16 MiB ipq5018.dtsi reserves for 512 MiB boards.
++ */
++&nss_region {
++	reg = <0x0 0x40000000 0x0 0x800000>;
++};
++
++&sleep_clk {
++	clock-frequency = <32000>;
++};
++
++&xo_board_clk {
++	clock-div = <4>;
++	clock-mult = <1>;
++};
++
++&blsp1_uart1 {
++	status = "okay";
++
++	pinctrl-0 = <&serial_0_pins>;
++	pinctrl-names = "default";
++};
++
++&prng {
++	status = "okay";
++};
++
++&pwm {
++	status = "okay";
++
++	#pwm-cells = <2>;
++	pinctrl-0 = <&pwm_pins>;
++	pinctrl-names = "default";
++};
++
++&qfprom {
++	status = "okay";
++};
++
++&qpic_bam {
++	status = "okay";
++};
++
++&qpic_nand {
++	pinctrl-0 = <&qpic_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++
++	nand@0 {
++		compatible = "spi-nand";
++		reg = <0>;
++
++		nand-ecc-engine = <&qpic_nand>;
++		nand-bus-width = <8>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "0:sbl1";
++				reg = <0x00000000 0x80000>;
++				read-only;
++			};
++
++			partition@80000 {
++				label = "0:mibib";
++				reg = <0x00080000 0x80000>;
++				read-only;
++			};
++
++			partition@100000 {
++				label = "0:bootconfig";
++				reg = <0x00100000 0x40000>;
++				read-only;
++			};
++
++			partition@140000 {
++				label = "0:bootconfig1";
++				reg = <0x00140000 0x40000>;
++				read-only;
++			};
++
++			partition@180000 {
++				label = "0:qsee";
++				reg = <0x00180000 0x100000>;
++				read-only;
++			};
++
++			partition@280000 {
++				label = "0:qsee_1";
++				reg = <0x00280000 0x100000>;
++				read-only;
++			};
++
++			partition@380000 {
++				label = "0:devcfg";
++				reg = <0x00380000 0x40000>;
++				read-only;
++			};
++
++			partition@3c0000 {
++				label = "0:devcfg_1";
++				reg = <0x003c0000 0x40000>;
++				read-only;
++			};
++
++			partition@400000 {
++				label = "0:cdt";
++				reg = <0x00400000 0x40000>;
++				read-only;
++			};
++
++			partition@440000 {
++				label = "0:cdt_1";
++				reg = <0x00440000 0x40000>;
++				read-only;
++			};
++
++			partition@480000 {
++				label = "0:appsblenv";
++				reg = <0x00480000 0x80000>;
++			};
++
++			partition@500000 {
++				label = "0:appsbl";
++				reg = <0x00500000 0x140000>;
++				read-only;
++			};
++
++			partition@640000 {
++				label = "0:appsbl_1";
++				reg = <0x00640000 0x140000>;
++				read-only;
++			};
++
++			partition@780000 {
++				label = "0:art";
++				reg = <0x00780000 0x100000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					mac_addr_wan: macaddr@0 {
++						reg = <0x0 0x6>;
++					};
++
++					mac_addr_lan: macaddr@6 {
++						reg = <0x6 0x6>;
++					};
++				};
++			};
++
++			partition@880000 {
++				label = "0:training";
++				reg = <0x00880000 0x80000>;
++				read-only;
++			};
++
++			partition@900000 {
++				label = "bdata";
++				reg = <0x00900000 0x80000>;
++			};
++
++			partition@980000 {
++				label = "crash";
++				reg = <0x00980000 0x80000>;
++			};
++
++			partition@a00000 {
++				label = "crash_syslog";
++				reg = <0x00a00000 0x80000>;
++			};
++
++			partition@a80000 {
++				label = "ubi_kernel";
++				reg = <0x00a80000 0x2400000>;
++			};
++
++			partition@2e80000 {
++				label = "rootfs";
++				reg = <0x02e80000 0x5180000>;
++			};
++		};
++	};
++};
++
++/*
++ * =================================================================
++ *     _______________________             _______________________
++ *    |        IPQ5018        |           |     Airoha AN8855     |
++ *    | +------+   +--------+ |           | +--------+   +------+ |
++ *    | | MAC0 |---| GE Phy |-+           | | Phy4   |---| MAC4 | |
++ *    | +------+   +--------+ |           | +--------+   +------+ |
++ *    | +------+   +--------+ |           | +--------+   +------+ |
++ *    | | MAC1 |---| Uniphy |-+-- SGMII---+ | SerDes |---| MAC5 | |
++ *    | +------+   +--------+ |           | +--------+   +------+ |
++ *    |_______________________|           |_______________________|
++ *
++ * =================================================================
++ */
++
++&uniphy0 {
++	status = "okay";
++
++	assigned-clocks = <&uniphy0 UNIPHY_CLK_REF>;
++	assigned-clock-rates = <UNIPHY_REFCLK_50MHZ>;
++};
++
++// MAC1 ---SGMII---> AN8855 SerDes
++&gmac1 {
++	status = "okay";
++
++	phy-mode = "2500base-x";
++
++	nvmem-cells = <&mac_addr_wan>;
++	nvmem-cell-names = "mac-address";
++
++	/* Pause on both ends of the 2.5G link, as on the Archer AX55 v1 */
++	fixed-link {
++		speed = <2500>;
++		full-duplex;
++		pause;
++	};
++};
++
++&mdio0 {
++	status = "okay";
++};
++
++&ge_phy {
++	qcom,dac-preset-short-cable;
++};
++
++&mdio1 {
++	status = "okay";
++
++	pinctrl-0 = <&mdio1_pins>;
++	pinctrl-names = "default";
++
++	an8855: mfd@1 {
++		compatible = "airoha,an8855-mfd";
++		reg = <1>;
++	};
++};
++
++&an8855 {
++	efuse {
++		compatible = "airoha,an8855-efuse";
++		#nvmem-cell-cells = <0>;
++
++		nvmem-layout {
++			compatible = "fixed-layout";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			shift_sel_port0_tx_a: shift-sel-port0-tx-a@c {
++				reg = <0xc 0x4>;
++			};
++
++			shift_sel_port0_tx_b: shift-sel-port0-tx-b@10 {
++				reg = <0x10 0x4>;
++			};
++
++			shift_sel_port0_tx_c: shift-sel-port0-tx-c@14 {
++				reg = <0x14 0x4>;
++			};
++
++			shift_sel_port0_tx_d: shift-sel-port0-tx-d@18 {
++				reg = <0x18 0x4>;
++			};
++
++			shift_sel_port1_tx_a: shift-sel-port1-tx-a@1c {
++				reg = <0x1c 0x4>;
++			};
++
++			shift_sel_port1_tx_b: shift-sel-port1-tx-b@20 {
++				reg = <0x20 0x4>;
++			};
++
++			shift_sel_port1_tx_c: shift-sel-port1-tx-c@24 {
++				reg = <0x24 0x4>;
++			};
++
++			shift_sel_port1_tx_d: shift-sel-port1-tx-d@28 {
++				reg = <0x28 0x4>;
++			};
++
++			shift_sel_port2_tx_a: shift-sel-port2-tx-a@2c {
++				reg = <0x2c 0x4>;
++			};
++
++			shift_sel_port2_tx_b: shift-sel-port2-tx-b@30 {
++				reg = <0x30 0x4>;
++			};
++
++			shift_sel_port2_tx_c: shift-sel-port2-tx-c@34 {
++				reg = <0x34 0x4>;
++			};
++
++			shift_sel_port2_tx_d: shift-sel-port2-tx-d@38 {
++				reg = <0x38 0x4>;
++			};
++
++			shift_sel_port3_tx_a: shift-sel-port3-tx-a@4c {
++				reg = <0x4c 0x4>;
++			};
++
++			shift_sel_port3_tx_b: shift-sel-port3-tx-b@50 {
++				reg = <0x50 0x4>;
++			};
++
++			shift_sel_port3_tx_c: shift-sel-port3-tx-c@54 {
++				reg = <0x54 0x4>;
++			};
++
++			shift_sel_port3_tx_d: shift-sel-port3-tx-d@58 {
++				reg = <0x58 0x4>;
++			};
++
++			shift_sel_port4_tx_a: shift-sel-port4-tx-a@5c {
++				reg = <0x5c 0x4>;
++			};
++
++			shift_sel_port4_tx_b: shift-sel-port4-tx-b@60 {
++				reg = <0x60 0x4>;
++			};
++
++			shift_sel_port4_tx_c: shift-sel-port4-tx-c@64 {
++				reg = <0x64 0x4>;
++			};
++
++			shift_sel_port4_tx_d: shift-sel-port4-tx-d@68 {
++				reg = <0x68 0x4>;
++			};
++		};
++	};
++
++	ethernet-switch {
++		compatible = "airoha,an8855-switch";
++		reset-gpios = <&tlmm 39 GPIO_ACTIVE_HIGH>;
++		airoha,ext-surge;
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++				label = "lan4";
++				nvmem-cells = <&mac_addr_lan>;
++				nvmem-cell-names = "mac-address";
++				phy-mode = "internal";
++				phy-handle = <&internal_phy1>;
++			};
++
++			port@1 {
++				reg = <1>;
++				label = "lan3";
++				nvmem-cells = <&mac_addr_lan>;
++				nvmem-cell-names = "mac-address";
++				phy-mode = "internal";
++				phy-handle = <&internal_phy2>;
++			};
++
++			lan2: port@2 {
++				reg = <2>;
++				label = "lan2";
++				nvmem-cells = <&mac_addr_lan>;
++				nvmem-cell-names = "mac-address";
++				phy-mode = "internal";
++				phy-handle = <&internal_phy3>;
++			};
++
++			port@3 {
++				reg = <3>;
++				label = "wan";
++				nvmem-cells = <&mac_addr_wan>;
++				nvmem-cell-names = "mac-address";
++				phy-mode = "internal";
++				phy-handle = <&internal_phy4>;
++			};
++
++			port@4 {
++				reg = <4>;
++				phy-mode = "internal";
++				phy-handle = <&internal_phy5>;
++				status = "disabled";
++			};
++
++			port@5 {
++				reg = <5>;
++				ethernet = <&gmac1>;
++				phy-mode = "2500base-x";
++
++				fixed-link {
++					speed = <2500>;
++					full-duplex;
++					pause;
++				};
++			};
++		};
++	};
++
++	mdio {
++		compatible = "airoha,an8855-mdio";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		internal_phy1: phy@1 {
++			reg = <1>;
++
++			nvmem-cells = <&shift_sel_port0_tx_a>,
++				      <&shift_sel_port0_tx_b>,
++				      <&shift_sel_port0_tx_c>,
++				      <&shift_sel_port0_tx_d>;
++			nvmem-cell-names = "tx_a",
++					   "tx_b",
++					   "tx_c",
++					   "tx_d";
++		};
++
++		internal_phy2: phy@2 {
++			reg = <2>;
++
++			nvmem-cells = <&shift_sel_port1_tx_a>,
++				      <&shift_sel_port1_tx_b>,
++				      <&shift_sel_port1_tx_c>,
++				      <&shift_sel_port1_tx_d>;
++			nvmem-cell-names = "tx_a",
++					   "tx_b",
++					   "tx_c",
++					   "tx_d";
++		};
++
++		internal_phy3: phy@3 {
++			reg = <3>;
++
++			nvmem-cells = <&shift_sel_port2_tx_a>,
++				      <&shift_sel_port2_tx_b>,
++				      <&shift_sel_port2_tx_c>,
++				      <&shift_sel_port2_tx_d>;
++			nvmem-cell-names = "tx_a",
++					   "tx_b",
++					   "tx_c",
++					   "tx_d";
++		};
++
++		internal_phy4: phy@4 {
++			reg = <4>;
++
++			nvmem-cells = <&shift_sel_port3_tx_a>,
++				      <&shift_sel_port3_tx_b>,
++				      <&shift_sel_port3_tx_c>,
++				      <&shift_sel_port3_tx_d>;
++			nvmem-cell-names = "tx_a",
++					   "tx_b",
++					   "tx_c",
++					   "tx_d";
++		};
++
++		internal_phy5: phy@5 {
++			reg = <5>;
++
++			nvmem-cells = <&shift_sel_port4_tx_a>,
++				      <&shift_sel_port4_tx_b>,
++				      <&shift_sel_port4_tx_c>,
++				      <&shift_sel_port4_tx_d>;
++			nvmem-cell-names = "tx_a",
++					   "tx_b",
++					   "tx_c",
++					   "tx_d";
++		};
++	};
++};
++
++&tlmm {
++	button_pins: button-state {
++		pins = "gpio28", "gpio38";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-pull-up;
++	};
++
++	mdio1_pins: mdio-state {
++		mdc-pins {
++			pins = "gpio36";
++			function = "mdc";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++
++		mdio-pins {
++			pins = "gpio37";
++			function = "mdio";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++	};
++
++	pwm_pins: pwm-state {
++		mux-2 {
++			pins = "gpio12";
++			function = "pwm2";
++			drive-strength = <8>;
++			bias-pull-down;
++		};
++
++		mux-3 {
++			pins = "gpio13";
++			function = "pwm3";
++			drive-strength = <8>;
++			bias-pull-down;
++		};
++	};
++
++	qpic_pins: qpic-state {
++		clock-pins {
++			pins = "gpio9";
++			function = "qspi_clk";
++			drive-strength = <8>;
++			bias-disable;
++		};
++
++		cs-pins {
++			pins = "gpio8";
++			function = "qspi_cs";
++			drive-strength = <8>;
++			bias-disable;
++		};
++
++		data-pins {
++			pins = "gpio4", "gpio5", "gpio6", "gpio7";
++			function = "qspi_data";
++			drive-strength = <8>;
++			bias-disable;
++		};
++	};
++
++	serial_0_pins: uart0-state {
++		pins = "gpio20", "gpio21";
++		function = "blsp0_uart0";
++		drive-strength = <8>;
++		bias-disable;
++	};
++};
++
++/*
++ * The QCN6122 sits on user PD 2 behind PCIe1, with its reset on GPIO 18:
++ * the stock device tree carries boot-args = <0x02 0x04 0x02 0x12 0x00 0x00>.
++ */
++&q6v5_wcss {
++	boot-args = <
++			/*       type:	*/	0x2	/* PCIE1	*/
++			/*     length:	*/	4
++			/*     UPD ID:	*/	2
++			/* reset GPIO:	*/	18
++			/*   reserved:	*/	0 0>;
++};
++
++/*
++ * Both radios run at firmware memory mode 2, as stock does on this board
++ * (tgt-mem-mode = <0x02>) and as the other 256 MiB boards here do. Their
++ * MAC addresses come with the calibration data in 0:art (0x100e, 0x2680e).
++ */
++&wifi {
++	status = "okay";
++
++	qcom,rproc = <&q6v5_wcss>;
++	qcom,ath11k-calibration-variant = "Xiaomi-Mi-Router-AX3000T-v2";
++	qcom,ath11k-fw-memory-mode = <2>;
++};
++
++&wifi1 {
++	status = "okay";
++
++	qcom,rproc = <&q6v5_wcss>;
++	qcom,ath11k-calibration-variant = "Xiaomi-Mi-Router-AX3000T-v2";
++	qcom,ath11k-fw-memory-mode = <2>;
++
++	memory-region = <&q6_region_qcn6122_1>, <&q6_region_ipq5018>, <&m3_dump_qcn6122_1>;
++	memory-region-names = "q6-region", "m3-region", "m3-dump";
++};
+diff --git a/target/linux/qualcommax/image/ipq50xx.mk b/target/linux/qualcommax/image/ipq50xx.mk
+index 3848efa..c8b0882 100644
+--- a/target/linux/qualcommax/image/ipq50xx.mk
++++ b/target/linux/qualcommax/image/ipq50xx.mk
+@@ -441,6 +441,16 @@ define Device/xiaomi_ax6000
+ endef
+ TARGET_DEVICES += xiaomi_ax6000
+ 
++define Device/xiaomi_mi-router-ax3000t-v2
++	$(call Device/xiaomi_ipq50xx_ax_base)
++	DEVICE_MODEL := Mi Router AX3000T
++	DEVICE_VARIANT := v2
++	DEVICE_DTS_CONFIG := config@mp03.3
++	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
++		ipq-wifi-xiaomi_mi-router-ax3000t-v2
++endef
++TARGET_DEVICES += xiaomi_mi-router-ax3000t-v2
++
+ define Device/xiaomi_redmi-ax5400
+ 	$(call Device/xiaomi_ipq50xx_ax_base)
+ 	DEVICE_MODEL := Redmi AX5400
+diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network b/target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network
+index 11b7d2d..3e9556b 100644
+--- a/target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network
++++ b/target/linux/qualcommax/ipq50xx/base-files/etc/board.d/02_network
+@@ -32,6 +32,9 @@ ipq50xx_setup_interfaces()
+ 	xiaomi,ax6000)
+ 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+ 		;;
++	xiaomi,mi-router-ax3000t-v2)
++		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "wan"
++		;;
+ 	linksys,mx6200|\
+ 	wallys,dr5018s|\
+ 	yuncore,ax830|\
+diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+index e727079..c1ae10f 100644
+--- a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
++++ b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+@@ -91,6 +91,7 @@ case "$FIRMWARE" in
+ 		ath11k_set_macflag
+ 		;;
+ 	xiaomi,ax6000|\
++	xiaomi,mi-router-ax3000t-v2|\
+ 	xiaomi,redmi-ax5400)
+ 		caldata_extract "0:art" 0x1000 0x20000
+ 		;;
+@@ -225,6 +226,7 @@ case "$FIRMWARE" in
+ 		ath11k_set_macflag
+ 		;;
+ 	xiaomi,ax6000|\
++	xiaomi,mi-router-ax3000t-v2|\
+ 	xiaomi,redmi-ax5400)
+ 		caldata_extract "0:art" 0x26800 0x20000
+ 		;;
+diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount b/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount
+index 53c1093..338abeb 100755
+--- a/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount
++++ b/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount
+@@ -12,5 +12,22 @@ boot() {
+ 	linksys,spnmx56)
+ 		mtd resetbc s_env || true
+ 	;;
++	xiaomi,mi-router-ax3000t-v2)
++		. /lib/upgrade/common.sh
++		[ "$(rootfs_type)" = "tmpfs" ] && return 0
++		# The stock loader keeps counting boot attempts and eventually
++		# gives up on the installed image unless the boot is confirmed.
++		[ "$(fw_printenv -n flag_boot_success 2>/dev/null)" = "1" ] && \
++		[ "$(fw_printenv -n flag_last_success 2>/dev/null)" = "1" ] && \
++		[ "$(fw_printenv -n flag_try_sys1_failed 2>/dev/null)" = "8" ] && \
++		[ "$(fw_printenv -n flag_try_sys2_failed 2>/dev/null)" = "8" ] && \
++			return 0
++		fw_setenv -s - <<-EOF
++			flag_boot_success 1
++			flag_last_success 1
++			flag_try_sys1_failed 8
++			flag_try_sys2_failed 8
++		EOF
++	;;
+ 	esac
+ }
+diff --git a/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh b/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
+index b6fe794..858594d 100644
+--- a/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
++++ b/target/linux/qualcommax/ipq50xx/base-files/lib/upgrade/platform.sh
+@@ -173,7 +173,12 @@ linksys_mx_pre_upgrade() {
+ }
+ 
+ platform_check_image() {
+-	return 0;
++	[ "$(board_name)" = "xiaomi,mi-router-ax3000t-v2" ] || return 0
++	[ "$(rootfs_type)" = tmpfs ] || {
++		v "RD03v2: use the initramfs for upgrades until in-place writes are validated."
++		return 1
++	}
++	nand_do_platform_check "$(board_name)" "$1"
+ }
+ 
+ platform_pre_upgrade() {
+@@ -181,7 +186,8 @@ platform_pre_upgrade() {
+ 	avm,fritzbox-4050)
+ 		fritzbox_remove_oem_ubi_volumes
+ 		;;
+-	xiaomi,ax6000)
++	xiaomi,ax6000|\
++	xiaomi,mi-router-ax3000t-v2)
+ 		xiaomi_initramfs_prepare
+ 		;;
+ 	esac
+@@ -320,6 +326,7 @@ platform_do_upgrade() {
+ 		nand_do_upgrade "$1"
+ 		;;
+ 	xiaomi,ax6000|\
++	xiaomi,mi-router-ax3000t-v2|\
+ 	xiaomi,redmi-ax5400)
+ 		# Make sure that UART is enabled
+ 		fw_setenv boot_wait on
+@@ -327,7 +334,11 @@ platform_do_upgrade() {
+ 
+ 		# Enforce single partition.
+ 		fw_setenv flag_boot_rootfs 0
+-		fw_setenv flag_last_success 0
++		if [ "$(board_name)" = "xiaomi,mi-router-ax3000t-v2" ]; then
++			fw_setenv flag_last_success 1
++		else
++			fw_setenv flag_last_success 0
++		fi
+ 		fw_setenv flag_boot_success 1
+ 		fw_setenv flag_try_sys1_failed 8
+ 		fw_setenv flag_try_sys2_failed 8

@@ -1,0 +1,14 @@
+The bridge manager is only available on IPQ807x and IPQ60xx. The feed
+scanner resolves its PPE dependencies even on IPQ50xx, which uses DWMAC.
+
+diff --git a/qca-nss-clients/Makefile b/qca-nss-clients/Makefile
+--- a/qca-nss-clients/Makefile
++++ b/qca-nss-clients/Makefile
+@@ -280,7 +280,6 @@
+ $(eval $(call KernelPackage,qca-nss-drv-qdisc))
+ $(eval $(call KernelPackage,qca-nss-drv-igs))
+ $(eval $(call KernelPackage,qca-nss-drv-map-t))
+-$(eval $(call KernelPackage,qca-nss-drv-bridge-mgr))
+ $(eval $(call KernelPackage,qca-nss-drv-netlink))
+ $(eval $(call KernelPackage,qca-nss-drv-mirror))
+ $(eval $(call KernelPackage,qca-nss-drv-wifi-meshmgr))

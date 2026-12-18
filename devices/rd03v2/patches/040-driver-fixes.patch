@@ -1,0 +1,834 @@
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-965-wifi-ath11k-use-buffer-bytes-in-host-rx-filter.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-965-wifi-ath11k-use-buffer-bytes-in-host-rx-filter.patch
+new file mode 100644
+index 0000000..a781a2b
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-965-wifi-ath11k-use-buffer-bytes-in-host-rx-filter.patch
+@@ -0,0 +1,48 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: advertise buffer bytes in host RX filters
++
++HTT rx_buf_size is a byte count, but the host and monitor RX filters pass
++DP_RXDMA_REFILL_RING_SIZE, a name that reads as a ring size. Under kuncy7's
++256M profile it was 512 until his c36db6321c, so the firmware was told
++512-byte buffers for 2048-byte ones (garbled host-path EAPOL, "invalid msdu
++len 16383"). He has since put the constant back to 2048 in every profile,
++so this no longer changes a value: it keeps the byte count explicit
++(DP_RX_BUFFER_SIZE) at the call sites, without touching ring entries, the
++compact NSS branch or the memory profiles.
++
++---
++diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
++index a96914b..15484d2 100644
++--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
+++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
++@@ -5514,7 +5514,7 @@ static int ath11k_dp_rxdma_ring_sel_config(struct ath11k *ar)
++ 	if (!ar->ab->nss.enabled)
++ 		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, dp->mac_id,
++ 						       HAL_RXDMA_BUF,
++-						       DP_RXDMA_REFILL_RING_SIZE,
+++						       DP_RX_BUFFER_SIZE,
++ 						       &tlv_filter);
++ 	else
++ 		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, dp->mac_id,
++diff --git a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/ath11k/dp_tx.c
++index 024b4ed..7d83366 100644
++--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
+++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
++@@ -1422,7 +1422,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
++ 	if (ab->hw_params.rxdma1_enable) {
++ 		ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id, dp->mac_id,
++ 						       HAL_RXDMA_MONITOR_BUF,
++-						       DP_RXDMA_REFILL_RING_SIZE,
+++						       DP_RX_BUFFER_SIZE,
++ 						       &tlv_filter);
++ 	} else if (!reset) {
++ 		/* set in monitor mode only */
++@@ -1454,7 +1454,7 @@ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
++ 		ret = ath11k_dp_tx_htt_rx_filter_setup(ab, ring_id,
++ 						       dp->mac_id + i,
++ 						       HAL_RXDMA_MONITOR_STATUS,
++-						       DP_RXDMA_REFILL_RING_SIZE,
+++						       DP_RX_BUFFER_SIZE,
++ 						       &tlv_filter);
++ 	}
++ 
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-974-wifi-ath11k-report-in-flight-tx-frames-when-the-datapath-is-freed.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-974-wifi-ath11k-report-in-flight-tx-frames-when-the-datapath-is-freed.patch
+new file mode 100644
+index 0000000..a21d923
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-974-wifi-ath11k-report-in-flight-tx-frames-when-the-datapath-is-freed.patch
+@@ -0,0 +1,52 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: report in-flight TX frames when the datapath is freed
++
++ath11k_dp_free() releases the frames still queued on the host TX rings with
++dev_kfree_skb_any(). mac80211 never hears about them, so a frame whose sender
++waits for its TX status (control-port or nl80211 TX with a wait,
++SO_WIFI_STATUS) keeps its entry in local->ack_status_frames, and the driver
++unload after a firmware crash ends in
++
++  Have pending ack frames!
++  WARNING: ... at net/mac80211/main.c:1716 ieee80211_free_ack_frame
++    ieee80211_free_hw <- ath11k_mac_destroy <- ath11k_core_deinit
++    <- ath11k_ahb_remove
++
++Report them with ieee80211_free_txskb() instead, as the TX completion path
++already does for the frames it drops. ath11k_dp_free() runs before
++ath11k_mac_destroy(), so the hw is still allocated, and on the crash-recovery
++path it is still registered.
++
++Measured on an RD03v2 (IPQ5018 + QCN6122, host-mode Wi-Fi): a Q6 assert
++followed by the watchdog's driver reload produced the warning on every run; a
++healthy wifi down plus rmmod/modprobe produced none.
++
++Signed-off-by: Adriel Santos <adriel@adriel.eu>
++---
++--- a/drivers/net/wireless/ath/ath11k/dp.c
+++++ b/drivers/net/wireless/ath/ath11k/dp.c
++@@ -1067,11 +1067,21 @@ void ath11k_dp_vdev_tx_attach(struct ath11k *ar, struct ath11k_vif *arvif)
++ static int ath11k_dp_tx_pending_cleanup(struct ath11k_base *ab, void *skb)
++ {
++ 	struct sk_buff *msdu = skb;
+++	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(msdu);
++ 
++-	dma_unmap_single(ab->dev, ATH11K_SKB_CB(msdu)->paddr, msdu->len,
++-			 DMA_TO_DEVICE);
+++	dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
++ 
++-	dev_kfree_skb_any(msdu);
+++	/*
+++	 * These frames were still in flight when the firmware went away. Hand
+++	 * them back to mac80211 as dropped instead of freeing them here: a
+++	 * frame whose sender waits for its TX status stays in mac80211's
+++	 * ack_status_frames until it is reported, and ieee80211_free_hw()
+++	 * warns about every one left ("Have pending ack frames!").
+++	 */
+++	if (skb_cb->ar)
+++		ieee80211_free_txskb(skb_cb->ar->hw, msdu);
+++	else
+++		dev_kfree_skb_any(msdu);
++ 
++ 	return 0;
++ }
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-977-wifi-ath11k-log-a-recovered-radio-without-the-warning-rate-limit.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-977-wifi-ath11k-log-a-recovered-radio-without-the-warning-rate-limit.patch
+new file mode 100644
+index 0000000..6057c7f
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-977-wifi-ath11k-log-a-recovered-radio-without-the-warning-rate-limit.patch
+@@ -0,0 +1,38 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: log a recovered radio without the warning rate limit
++
++ath11k_warn() is dev_warn_ratelimited() with one rate limit (10 lines per
++5 s) for every ath11k warning. When the firmware crashes, the commands in
++flight fail with -108 and each logs a warning; on an RD03v2 (IPQ5018, a Q6
++assert while hostapd was updating the beacon) eleven of them use up the
++budget, and both radios recover within the next second with no "pdev 1
++successfully recovered" in the log, and no "callbacks suppressed" line later
++either, since no further warning comes.
++
++The recovery itself is complete (the state goes back to ON and the queues
++wake), but that line is how userspace tells an in-place recovery apart from a
++radio left down: the RD03v2 watchdog rejoins an encrypted mesh on it.
++
++Log it with dev_warn(), at the same level and with the same text, outside the
++rate limit. It is printed once per radio per recovery.
++
++Signed-off-by: Adriel Santos <adriel@adriel.eu>
++---
++--- a/drivers/net/wireless/ath/ath11k/mac.c
+++++ b/drivers/net/wireless/ath/ath11k/mac.c
++@@ -9566,8 +9566,13 @@ ath11k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
++ 	mutex_lock(&ar->conf_mutex);
++ 
++ 	if (ar->state == ATH11K_STATE_RESTARTED) {
++-		ath11k_warn(ar->ab, "pdev %d successfully recovered\n",
++-			    ar->pdev->pdev_id);
+++		/* Not ath11k_warn(): its rate limit is shared with every other
+++		 * warning, and the failed commands of the crash that led here
+++		 * often use it up, dropping this line that tells a recovery
+++		 * apart from a radio left down.
+++		 */
+++		dev_warn(ar->ab->dev, "pdev %d successfully recovered\n",
+++			 ar->pdev->pdev_id);
++ 		ar->state = ATH11K_STATE_ON;
++ 		ieee80211_wake_queues(ar->hw);
++ 
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-984-wifi-ath11k-CE-RX-fragment-caches-in-every-mode.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-984-wifi-ath11k-CE-RX-fragment-caches-in-every-mode.patch
+new file mode 100644
+index 0000000..40cc6ed
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-984-wifi-ath11k-CE-RX-fragment-caches-in-every-mode.patch
+@@ -0,0 +1,55 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: CE RX fragment caches in every mode, drained under ce_lock
++
++kuncy7's 999-997 gives each CE pipe its own RX page-frag cache, but only
++while the NSS 256 MiB profile is active (ab->nss.enabled). Host-mode Wi-Fi
++(nss_offload=0, forced with a station interface) keeps dev_alloc_skb() and
++the shared per-CPU chunks that ring buffers pin for minutes. Use the private
++cache in every mode, as rd03v2's former 984 did.
++
++999-997 drains the cache without ce_lock. The RX replenish timer is not
++stopped by ath11k_pcic_stop() (QCN6122) nor by
++ath11k_core_reconfigure_on_crash(), and it refills through
++ath11k_ce_rx_post_pipe(), which allocates from the same cache under
++ce_lock. page_frag_cache has no locking of its own, so take ce_lock around
++the drain too.
++
++---
++--- a/drivers/net/wireless/ath/ath11k/ce.c
+++++ b/drivers/net/wireless/ath/ath11k/ce.c
++@@ -329,9 +329,6 @@
++ 	unsigned int len;
++ 	void *data;
++ 
++-	if (!ath11k_nss_256m_enabled(pipe->ab))
++-		return dev_alloc_skb(pipe->buf_sz);
++-
++ 	lockdep_assert_held(&pipe->ab->ce.ce_lock);
++ 
++ 	len = SKB_HEAD_ALIGN(pipe->buf_sz + NET_SKB_PAD);
++@@ -904,8 +901,13 @@
++ 		dev_kfree_skb_any(skb);
++ 	}
++ 
++-	/* Also when NSS was turned off for recovery: no-op if unused */
+++	/* page_frag_alloc() on this cache runs under ce_lock, and the RX
+++	 * replenish timer can still refill the pipe here: ath11k_pcic_stop()
+++	 * and the crash path do not stop it. Drain under the same lock.
+++	 */
+++	spin_lock_bh(&ab->ce.ce_lock);
++ 	page_frag_cache_drain(&pipe->rx_frag_cache);
+++	spin_unlock_bh(&ab->ce.ce_lock);
++ }
++ 
++ static void ath11k_ce_shadow_config(struct ath11k_base *ab)
++--- a/drivers/net/wireless/ath/ath11k/ce.h
+++++ b/drivers/net/wireless/ath/ath11k/ce.h
++@@ -182,7 +182,7 @@
++ 	struct ath11k_ce_ring *dest_ring;
++ 	struct ath11k_ce_ring *status_ring;
++ 	u64 timestamp;
++-	/* NSS 256 MiB profile: RX buffers of this pipe only, under ce_lock */
+++	/* RX buffers of this pipe only, in every mode; under ce_lock */
++ 	struct page_frag_cache rx_frag_cache;
++ };
++ 
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-985-wifi-ath11k-move-rx_channel-with-a-channel-switch.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-985-wifi-ath11k-move-rx_channel-with-a-channel-switch.patch
+new file mode 100644
+index 0000000..bf91fd1
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-985-wifi-ath11k-move-rx_channel-with-a-channel-switch.patch
+@@ -0,0 +1,44 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: move rx_channel with a channel switch
++
++ar->rx_channel is set when a channel context is added and cleared when it
++is removed, but a channel switch (switch_vif_chanctx, or change_chanctx)
++left it on the old channel: ath11k_mac_update_vif_chan() only had a TODO.
++get_survey marks rx_channel [in use], and the BSS channel survey is only
++read for rx_channel, so after every switch `iw survey dump` showed the old
++channel in use with its counters frozen.
++
++OpenWrt applies a channel change with a CSA (`wifi reload` after changing
++the channel: AP-CSA-FINISHED), so every channel change hit this. The
++RD03v2 Wi-Fi watchdog reads the [in use] entry and took the frozen counter
++for a stuck radio: "survey freeze", and past 10 minutes of uptime it
++reloaded ath11k (bench, v2.0.0-rc1: 2.4 GHz from channel 6 to 11, and
++5 GHz from 52 back to 36). A firmware restart re-adds the context, which is
++why one cleared it.
++
++Set rx_channel to the new context's channel, as add_chanctx does. ath11k
++runs one channel per radio here, so the first vif's new context is the
++radio's channel.
++
++Signed-off-by: Adriel Santos <adriel@adriel.eu>
++---
++--- a/drivers/net/wireless/ath/ath11k/mac.c
+++++ b/drivers/net/wireless/ath/ath11k/mac.c
++@@ -8016,7 +8016,16 @@
++ 	 * should be available for the channel switch now.
++ 	 */
++ 
++-	/* TODO: Update ar->rx_channel */
+++	/* The vdevs move to the new context: rx_channel follows, as
+++	 * add_chanctx sets it. get_survey marks that channel [in use] and the
+++	 * BSS channel survey is only read for it; left on the old channel, the
+++	 * survey of the channel in use stops moving after every switch.
+++	 */
+++	if (n_vifs > 0) {
+++		spin_lock_bh(&ar->data_lock);
+++		ar->rx_channel = vifs[0].new_ctx->def.chan;
+++		spin_unlock_bh(&ar->data_lock);
+++	}
++ 
++ 	for (i = 0; i < n_vifs; i++) {
++ 		arvif = ath11k_vif_to_arvif(vifs[i].vif);
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-986-wifi-ath11k-refuse-a-mesh-vif-under-nss-offload.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-986-wifi-ath11k-refuse-a-mesh-vif-under-nss-offload.patch
+new file mode 100644
+index 0000000..1916d69
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-986-wifi-ath11k-refuse-a-mesh-vif-under-nss-offload.patch
+@@ -0,0 +1,49 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: give a clear error for a mesh vif under NSS offload when mesh is not built
++
++NSS 802.11s mesh offload is not built for this 256 MB board (kuncy7 builds
++it for his std group only; an active mesh costs RAM a 256 MB board cannot
++spare). With NSS offload on, the firmware then has no mesh vdev, and a
++mesh interface configured on an offloaded radio fails deep in
++ath11k_nss_vdev_create() with a cryptic "-22 / unsupported interface type
++7 for nss vdev alloc".
++
++Refuse a mesh vif at the start of add_interface, when NSS offload is on
++and NSS mesh is not compiled in, before any vdev or peer is created, and
++log what to do. This does NOT keep the radio's AP up: netifd still wedges
++the radio while a mesh interface it cannot bring up is configured (the AP
++netdev stays carrier-down until the mesh interface is removed). What it
++changes is the diagnostic - a line that names the cause and the remedy
++(802.11s mesh needs host Wi-Fi mode, nss.general.wifi_offload=0) instead
++of the bare -22. The guard compiles out if a future build enables
++CPTCFG_ATH11K_NSS_MESH_SUPPORT. Issue #21.
++
++Signed-off-by: Adriel Santos <adriel@adriel.eu>
++---
++--- a/drivers/net/wireless/ath/ath11k/mac.c
+++++ b/drivers/net/wireless/ath/ath11k/mac.c
++@@ -7231,6 +7231,24 @@
++ 		goto err;
++ 	}
++ 
+++	/* NSS 802.11s mesh offload is not built on this board (the 256 MB
+++	 * boards leave it out; see ath.mk). With NSS offload on, the firmware
+++	 * has no mesh vdev, so bringing a mesh interface up fails in the NSS
+++	 * vdev create with a cryptic -22. Refuse it here, before anything is
+++	 * created, with a message that names the remedy. This does not keep
+++	 * the radio's AP up (netifd wedges the radio while the mesh interface
+++	 * is configured), it just makes the cause clear: 802.11s mesh needs
+++	 * host Wi-Fi mode (nss.general.wifi_offload=0). The guard compiles out
+++	 * if a future build enables CPTCFG_ATH11K_NSS_MESH_SUPPORT.
+++	 */
+++#ifndef CPTCFG_ATH11K_NSS_MESH_SUPPORT
+++	if (ab->nss.enabled && vif->type == NL80211_IFTYPE_MESH_POINT) {
+++		ath11k_warn(ab, "NSS offload: 802.11s mesh is not supported on this build; set nss.general.wifi_offload=0 for mesh\n");
+++		ret = -EOPNOTSUPP;
+++		goto err;
+++	}
+++#endif
+++
++ 	/* an AP_VLAN ext vdev left over from before a restart */
++ 	if (vif->type == NL80211_IFTYPE_AP_VLAN)
++ 		ath11k_core_nss_stale_ext_vdev_release(ar, arvif);
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-987-wifi-ath11k-fill-the-802.11-header-rx-descriptor-ops-for-IPQ5018.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-987-wifi-ath11k-fill-the-802.11-header-rx-descriptor-ops-for-IPQ5018.patch
+new file mode 100644
+index 0000000..2fcf857
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-987-wifi-ath11k-fill-the-802.11-header-rx-descriptor-ops-for-IPQ5018.patch
+@@ -0,0 +1,28 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: fill the 802.11 header rx descriptor ops for IPQ5018
++
++999-233 ("Disable rx_header tlv for 2K SKB") rebuilds the 802.11 header from
++the rx descriptor and adds four hw_ops for it, but only to the IPQ8074 and
++QCN9074 tables. ipq5018_ops (used by IPQ5018 and QCN6122) already reads the
++QCN9074 descriptor layout for every other field and leaves these NULL.
++
++In ethernet decap (frame_mode=2), which the host Wi-Fi path now uses as
++well, the first EAPOL frame after association (and multicast PN checks)
++calls them: the kernel jumps to address 0 and the board resets each time a
++station associates. Use the QCN9074 accessors, as for the other fields.
++
++Refs: ADCDS/openwrt-xiaomi-ax3000t-rd03v2#47
++---
++--- a/drivers/net/wireless/ath/ath11k/hw.c
+++++ b/drivers/net/wireless/ath/ath11k/hw.c
++@@ -1476,6 +1476,10 @@
++ 	.rx_desc_get_mpdu_ppdu_id = ath11k_hw_qcn9074_rx_desc_get_mpdu_ppdu_id,
++ 	.rx_desc_set_msdu_len = ath11k_hw_qcn9074_rx_desc_set_msdu_len,
++ 	.rx_desc_get_attention = ath11k_hw_qcn9074_rx_desc_get_attention,
+++	.rx_desc_get_mpdu_frame_ctl = ath11k_hw_qcn9074_rx_desc_get_mpdu_frame_ctl,
+++	.rx_desc_dot11_hdr_fields_valid = ath11k_hw_qcn9074_rx_desc_dot11_hdr_fields_valid,
+++	.rx_desc_get_dot11_hdr = ath11k_hw_qcn9074_rx_desc_get_dot11_hdr,
+++	.rx_desc_get_crypto_header = ath11k_hw_qcn9074_rx_desc_get_crypto_hdr,
++ 	.reo_setup = ath11k_hw_ipq5018_reo_setup,
++ 	.rx_desc_get_msdu_payload = ath11k_hw_qcn9074_rx_desc_get_msdu_payload,
++ 	.mpdu_info_get_peerid = ath11k_hw_qcn9074_mpdu_info_get_peerid,
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-988-wifi-ath11k-keep-the-tx-tid-of-a-data-frame-in-0-7.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-988-wifi-ath11k-keep-the-tx-tid-of-a-data-frame-in-0-7.patch
+new file mode 100644
+index 0000000..7ef730e
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-988-wifi-ath11k-keep-the-tx-tid-of-a-data-frame-in-0-7.patch
+@@ -0,0 +1,45 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: keep the TX TID of a data frame in 0-7
++
++ath11k_dp_tx_get_tid() hands skb->priority & 0xf to the TCL as the TID,
++with TID override set. kuncy7's NSS set marks the hardware HAS_TX_QUEUE,
++so mac80211's 802.3 path never runs ieee80211_select_queue(), which would
++have reduced skb->priority to an 802.1D tag: whatever priority a frame
++carries reaches the firmware. A priority of 8-15 (here: ECM's
++uninitialised QoS tag on reply packets of a UDP connection) asserts the
++WLAN firmware's TX data engine (ar_wal_tx_send.c:22193, WLAN_TX_DE) on
++whichever radio sends the frame, host Wi-Fi mode only
++(openwrt-xiaomi-ax3000t-rd03v2 #52).
++
++Mask with IEEE80211_QOS_CTL_TAG1D_MASK: 0-7 are unchanged, and the
++256-263 form mac80211 uses to carry an 802.1D tag maps to the same TID.
++---
++diff --git a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/ath11k/dp_tx.c
++index 09f0456..26d96d5 100644
++--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
+++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
++@@ -46,15 +46,22 @@ static void ath11k_dp_tx_encap_nwifi(struct sk_buff *skb)
++ 
++ static u8 ath11k_dp_tx_get_tid(struct sk_buff *skb)
++ {
+++	/* skb->priority is an 802.1D tag (0-7) here, or the 256-263 form that
+++	 * mac80211 uses to carry one; TIDs 8-15 are not data TIDs. With
+++	 * HAS_TX_QUEUE mac80211 does not re-classify an 802.3 frame, so a stray
+++	 * priority (ECM, SO_PRIORITY, tc, nft meta priority) would otherwise
+++	 * reach the TCL with TID override and assert the firmware
+++	 * (ar_wal_tx_send.c, rd03v2 #52).
+++	 */
++ 	struct ieee80211_hdr *hdr = (void *)skb->data;
++ 	struct ath11k_skb_cb *cb = ATH11K_SKB_CB(skb);
++ 
++ 	if (cb->flags & ATH11K_SKB_HW_80211_ENCAP)
++-		return skb->priority & IEEE80211_QOS_CTL_TID_MASK;
+++		return skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
++ 	else if (!ieee80211_is_data_qos(hdr->frame_control))
++ 		return HAL_DESC_REO_NON_QOS_TID;
++ 	else
++-		return skb->priority & IEEE80211_QOS_CTL_TID_MASK;
+++		return skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK;
++ }
++ 
++ enum hal_encrypt_type ath11k_dp_tx_get_encrypt_type(u32 cipher)
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-990-wifi-ath11k-program-the-rx-fragment-ring-in-REO-MISC_CTL-on-IPQ5018.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-990-wifi-ath11k-program-the-rx-fragment-ring-in-REO-MISC_CTL-on-IPQ5018.patch
+new file mode 100644
+index 0000000..cbcec52
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-990-wifi-ath11k-program-the-rx-fragment-ring-in-REO-MISC_CTL-on-IPQ5018.patch
+@@ -0,0 +1,83 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: program the rx fragment ring in REO MISC_CTL on IPQ5018
++
++ath11k_hw_ipq5018_reo_setup() writes the REO fragment destination into
++the IPQ8074 field of REO1_GEN_ENABLE (bits 25:23). IPQ5018 and QCN6122
++have the REO register layout of WCN6750, which takes the fragment
++destination from REO1_MISC_CTL (offset 0x5d8, bits 20:17). That field is
++never written here, so it keeps the value the firmware sets at boot, 6:
++REO2FW_DEST_RING. Nothing drains that ring; its tail stays 0.
++
++So every received 802.11 fragment, from any station and in any mode, goes
++to REO2FW_DEST_RING. Once its 63 entries are full the whole REO block
++stops: RXDMA2REO_CMD_RING backs up, no data or EAPOL is received on that
++radio any more, REO commands fail with -ENOBUFS, and the queue descriptors
++of removed stations pile up until the box runs out of memory
++(openwrt-xiaomi-ax3000t-rd03v2 #53: a production AP wedged after 42 h; a
++client sending fragments wedges a radio in seconds).
++
++Measured with NSS offload: REO1_MISC_CTL reads 0x000c0000 after boot on
++both IPQ5018 (2.4 GHz) and QCN6122 (5 GHz). With a 2.4 GHz client at
++fragmentation threshold 256, 1000-byte pings fill REO2FW_DEST_RING after
++about a dozen and wedge the radio, whatever GEN_ENABLE holds (0 or 7).
++With 7 in MISC_CTL the fragments reach the NSS REO destination ring and
++NSS reassembles them: over 30 minutes of fragmented pings, TCP uploads and
++reconnects, 1.5 million fragments into 228,000 frames, REO2FW_DEST_RING
++empty throughout. Writing 6 back on the same boot wedges the radio again.
++
++Program MISC_CTL with the destination this function already picks: the
++REO exception ring (0) in host mode, as WCN6750 does, and
++HAL_SRNG_REO_ALTERNATE_SELECT with NSS offload. GEN_ENABLE is written as
++before. The write is skipped for a register table without the offset.
++In host mode the radio no longer wedges, but ath11k's host reassembly
++loses most fragmented frames on this chip (late when delivered; not
++investigated).
++--- a/drivers/net/wireless/ath/ath11k/hw.c
+++++ b/drivers/net/wireless/ath/ath11k/hw.c
++@@ -1080,6 +1080,22 @@
++ 		FIELD_PREP(HAL_REO1_GEN_ENABLE_AGING_FLUSH_ENABLE, 1);
++ 	ath11k_hif_write32(ab, reo_base + HAL_REO1_GEN_ENABLE, val);
++ 
+++	/* IPQ5018 and QCN6122 take the fragment destination from
+++	 * REO1_MISC_CTL, like WCN6750, not from the IPQ8074 field in
+++	 * GEN_ENABLE above. Left alone, MISC_CTL keeps the firmware value 6:
+++	 * every rx fragment goes to REO2FW_DEST_RING, which nothing drains,
+++	 * and once its 63 entries are full the whole REO block stops.
+++	 * A register table without hal_reo1_misc_ctl would point this at
+++	 * GEN_ENABLE (offset 0), so it is skipped there.
+++	 */
+++	if (HAL_REO1_MISC_CTL(ab)) {
+++		val = ath11k_hif_read32(ab, reo_base + HAL_REO1_MISC_CTL(ab));
+++		val &= ~HAL_REO1_MISC_CTL_FRAGMENT_DST_RING;
+++		val |= FIELD_PREP(HAL_REO1_MISC_CTL_FRAGMENT_DST_RING,
+++				  frag_dest_ring);
+++		ath11k_hif_write32(ab, reo_base + HAL_REO1_MISC_CTL(ab), val);
+++	}
+++
++ 	ath11k_hif_write32(ab, reo_base + HAL_REO1_AGING_THRESH_IX_0(ab),
++ 			   HAL_DEFAULT_REO_TIMEOUT_USEC);
++ 	ath11k_hif_write32(ab, reo_base + HAL_REO1_AGING_THRESH_IX_1(ab),
++@@ -3207,6 +3223,11 @@
++ 	.hal_reo_status_ring_base_lsb = 0x00000504,
++ 	.hal_reo_status_hp = 0x00003070,
++ 
+++	/* REO misc control register, used for fragment
+++	 * destination ring config (same REO layout as WCN6750).
+++	 */
+++	.hal_reo1_misc_ctl = 0x000005d8,
+++
++ 	/* WCSS relative address */
++ 	.hal_seq_wcss_umac_ce0_src_reg = ATH11K_REG_TYPE_CE + 0x08400000
++ 		- HAL_IPQ5018_CE_WFSS_REG_BASE,
++@@ -3292,6 +3313,11 @@
++ 	.hal_reo_status_ring_base_lsb = 0x00000504,
++ 	.hal_reo_status_hp = 0x00003070,
++ 
+++	/* REO misc control register, used for fragment
+++	 * destination ring config (same REO layout as WCN6750).
+++	 */
+++	.hal_reo1_misc_ctl = 0x000005d8,
+++
++ 	/* WCSS relative address */
++ 	.hal_seq_wcss_umac_ce0_src_reg = 0x01b80000,
++ 	.hal_seq_wcss_umac_ce0_dst_reg = 0x01b81000,
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-991-wifi-ath11k-stop-the-CE-RX-replenish-timer-before-the-pipes-are-cleaned.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-991-wifi-ath11k-stop-the-CE-RX-replenish-timer-before-the-pipes-are-cleaned.patch
+new file mode 100644
+index 0000000..05ed22c
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-991-wifi-ath11k-stop-the-CE-RX-replenish-timer-before-the-pipes-are-cleaned.patch
+@@ -0,0 +1,32 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: stop the CE RX replenish timer before the pipes are cleaned
++
++ath11k_ce_rx_replenish_retry() is armed when posting a CE RX buffer
++fails (an atomic allocation or a DMA mapping) and posts again from the
++timer. Only ath11k_ahb_stop() deletes it before ath11k_ce_cleanup_pipes().
++ath11k_pcic_stop() (QCN6122 on IPQ5018) and the firmware-crash recovery
++in ath11k_core_reconfigure_on_crash() call ath11k_ce_cleanup_pipes() with the timer
++still pending. Firing there, it posts into the rings being emptied, or,
++after ath11k_hal_srng_clear() in the crash path, dereferences the
++cleared ring pointers in ath11k_hal_srng_access_begin(): a NULL pointer
++dereference in softirq context. It needs a failed post first, which is
++most likely under memory pressure, on a 256 MB board during a crash.
++
++Delete the timer at the start of ath11k_ce_cleanup_pipes(), which covers
++every caller. None of them holds ce_lock, which the timer takes.
++---
++--- a/drivers/net/wireless/ath/ath11k/ce.c
+++++ b/drivers/net/wireless/ath/ath11k/ce.c
++@@ -958,6 +958,12 @@
++ 	struct ath11k_ce_pipe *pipe;
++ 	int pipe_num;
++ 
+++	/* A pending RX replenish retry would post into the rings being
+++	 * emptied here, or, during firmware-crash recovery, into rings that
+++	 * ath11k_hal_srng_clear() wipes next. Only ath11k_ahb_stop() stopped
+++	 * it; QCN6122 (ath11k_pcic_stop()) and the crash path did not.
+++	 */
+++	timer_delete_sync(&ab->rx_replenish_retry);
++ 	ath11k_ce_stop_shadow_timers(ab);
++ 
++ 	for (pipe_num = 0; pipe_num < ab->hw_params.ce_count; pipe_num++) {
+diff --git a/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-992-wifi-ath11k-copy-the-first-fragment-s-descriptor-before-queuing-it.patch b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-992-wifi-ath11k-copy-the-first-fragment-s-descriptor-before-queuing-it.patch
+new file mode 100644
+index 0000000..c73b8ae
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/ath11k/999-999-rd03v2-992-wifi-ath11k-copy-the-first-fragment-s-descriptor-before-queuing-it.patch
+@@ -0,0 +1,64 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] wifi: ath11k: copy the first fragment's descriptor before queuing it
++
++ath11k_dp_rx_frag_h_mpdu() queues a received fragment on rx_tid->rx_frags
++and only then, for fragment 0, copies its REO destination descriptor with
++kmemdup(GFP_ATOMIC). If that copy fails it returns -ENOMEM, and its
++caller, ath11k_dp_process_rx_err_buf(), frees the msdu and returns its
++link descriptor, while the msdu is still on rx_frags with its bit set in
++rx_frag_bitmap. The next flush (a new sequence number, or the fragment
++timer) purges the list and frees it a second time; if the remaining
++fragments of the MPDU arrive first, ath11k_dp_rx_h_defrag() uses the
++freed skb and the reinject path reads the NULL dst_ring_desc.
++
++Copy the descriptor before the fragment is queued, so a failure leaves
++nothing behind and the caller's free is the only one. Fragments other
++than 0 still return their link descriptor after being queued, as before.
++
++Host Wi-Fi mode only: with NSS offload, fragments go to NSS. Upstream
++ath11k has the same code (openwrt-xiaomi-ax3000t-rd03v2 #55).
++---
++--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
+++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
++@@ -4476,6 +4476,21 @@
++ 		goto out_unlock;
++ 	}
++ 
+++	/* Copy the first fragment's REO descriptor before the fragment is
+++	 * queued. On failure the caller frees msdu and returns its link
+++	 * descriptor, so msdu must not be on rx_frags by then: purging the
+++	 * list would free it again, and completing the MPDU would use it.
+++	 */
+++	if (frag_no == 0) {
+++		rx_tid->dst_ring_desc = kmemdup(ring_desc,
+++						sizeof(*rx_tid->dst_ring_desc),
+++						GFP_ATOMIC);
+++		if (!rx_tid->dst_ring_desc) {
+++			ret = -ENOMEM;
+++			goto out_unlock;
+++		}
+++	}
+++
++ 	if (!rx_tid->rx_frag_bitmap || (frag_no > __fls(rx_tid->rx_frag_bitmap)))
++ 		__skb_queue_tail(&rx_tid->rx_frags, msdu);
++ 	else
++@@ -4485,18 +4500,9 @@
++ 	if (!more_frags)
++ 		rx_tid->last_frag_no = frag_no;
++ 
++-	if (frag_no == 0) {
++-		rx_tid->dst_ring_desc = kmemdup(ring_desc,
++-						sizeof(*rx_tid->dst_ring_desc),
++-						GFP_ATOMIC);
++-		if (!rx_tid->dst_ring_desc) {
++-			ret = -ENOMEM;
++-			goto out_unlock;
++-		}
++-	} else {
+++	if (frag_no != 0)
++ 		ath11k_dp_rx_link_desc_return(ab, ring_desc,
++ 					      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
++-	}
++ 
++ 	if (!rx_tid->last_frag_no ||
++ 	    rx_tid->rx_frag_bitmap != GENMASK(rx_tid->last_frag_no, 0)) {
+diff --git a/package/kernel/mac80211/patches/nss-extra/subsys/999-999-rd03v2-989-mac80211-give-the-802.3-tx-queue-a-value-under-HAS_TX_QUEUE.patch b/package/kernel/mac80211/patches/nss-extra/subsys/999-999-rd03v2-989-mac80211-give-the-802.3-tx-queue-a-value-under-HAS_TX_QUEUE.patch
+new file mode 100644
+index 0000000..55c4df5
+--- /dev/null
++++ b/package/kernel/mac80211/patches/nss-extra/subsys/999-999-rd03v2-989-mac80211-give-the-802.3-tx-queue-a-value-under-HAS_TX_QUEUE.patch
+@@ -0,0 +1,25 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] mac80211: give the 802.3 TX queue a value under HAS_TX_QUEUE
++
++ieee80211_8023_xmit() only assigns its local `queue` when the hardware is
++not HAS_TX_QUEUE (kuncy7's NSS set marks ath11k so in every Wi-Fi mode),
++and then uses it as an index: info->hw_queue = sdata->vif.hw_queue[queue].
++Under HAS_TX_QUEUE that reads an uninitialised value. Give it the access
++category of the frame's 802.1D tag instead.
++---
++diff --git a/net/mac80211/tx.c b/net/mac80211/tx.c
++index 9cb4807..8286dc2 100644
++--- a/net/mac80211/tx.c
+++++ b/net/mac80211/tx.c
++@@ -4810,6 +4810,11 @@ static void ieee80211_8023_xmit(struct ieee80211_sub_if_data *sdata,
++ 	if (unlikely(!ieee80211_hw_check(&local->hw, HAS_TX_QUEUE))) {
++ 		queue = ieee80211_select_queue(sdata, sta, skb);
++ 		skb_set_queue_mapping(skb, queue);
+++	} else {
+++		/* no select_queue here: still give info->hw_queue below a
+++		 * defined access category instead of an uninitialised index
+++		 */
+++		queue = ieee802_1d_to_ac[skb->priority & IEEE80211_QOS_CTL_TAG1D_MASK];
++ 	}
++ 
++ 	multicast = is_multicast_ether_addr(ra);
+diff --git a/target/linux/qualcommax/patches-6.18/0918-soc-qcom-smp2p-clear-cached-inbound-values-on-restart.patch b/target/linux/qualcommax/patches-6.18/0918-soc-qcom-smp2p-clear-cached-inbound-values-on-restart.patch
+new file mode 100644
+index 0000000..ad6d22e
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0918-soc-qcom-smp2p-clear-cached-inbound-values-on-restart.patch
+@@ -0,0 +1,140 @@
++From: Adriel Santos <adriel.turox@gmail.com>
++Subject: [PATCH] soc: qcom: smp2p: clear cached inbound values across a restart
++
++qcom_smp2p_notify_in() raises an interrupt only for bits that changed
++since the previous notification:
++
++	status = val ^ entry->last_value;
++	entry->last_value = val;
++	if (!status)
++		continue;
++
++The SMEM items, however, outlive the remote processor. When the WCSS Q6
++on IPQ5018 is shut down and started again, the firmware republishes the
++same ready bit it published on the first boot, last_value still holds it
++from that boot, the XOR is zero, and handle_nested_irq() is never
++called. qcom_q6v5_wait_for_start() then times out and the root PD start
++fails with -110 -- on a processor that booted perfectly well.
++
++Measured on a Xiaomi AX3000T v2 (IPQ5018 + QCN6122): after a clean,
++non-crash teardown (wifi down; rmmod ath11k_ahb), the parent smp2p
++summary interrupt increments during the failed start, so the Q6 does
++kick us, while the "q6v5 ready" interrupt count stays at its cold-boot
++value of 1. The doorbell arrives and the edge is swallowed.
++
++Export a helper that drops the cached values for an edge, and call it
++from wcss_sec_start() while the Q6 is still held in reset so its next
++publish registers as a change. QSDK does the same thing on the SoCs
++where it hit this (qcom_clear_smp2p_last_value(), enabled for IPQ5332
++and IPQ9574), and mainline's smp2p v2 support clears the same state on
++SSR detection.
++
++Signed-off-by: Adriel Santos <adriel.turox@gmail.com>
++[rd03v2 v2: the call moved from qcom_q6v5_mpd.c's q6_wcss_start() to
++ qcom_q6v5_wcss_sec.c's wcss_sec_start(), the IPQ5018 driver of this tree]
++---
++--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++@@ -14,6 +14,7 @@
++ #include <linux/platform_device.h>
++ #include <linux/soc/qcom/mdt_loader.h>
++ #include <linux/soc/qcom/smem.h>
+++#include <linux/soc/qcom/smem_state.h>
++ 
++ #include "qcom_common.h"
++ #include "qcom_q6v5.h"
++@@ -67,6 +68,15 @@ static int wcss_sec_start(struct rproc *rproc)
++ 	if (ret)
++ 		return ret;
++ 
+++	/*
+++	 * The Q6 is held in reset here, so nothing races this. Its SMEM items
+++	 * survived the shutdown and it is about to republish the same ready
+++	 * bit it published on the previous boot, which smp2p would see as "no
+++	 * change" and swallow -- leaving the wait below to time out on a
+++	 * processor that actually came up.
+++	 */
+++	qcom_smp2p_clear_last_value(REMOTE_PID);
+++
++ 	if (wcss->desc->use_tmelcom) {
++ 		struct tmel_sec_auth tsa;
++ 		struct tmel_qmp_msg tqm;
++--- a/drivers/soc/qcom/smp2p.c
+++++ b/drivers/soc/qcom/smp2p.c
++@@ -160,9 +160,39 @@ struct qcom_smp2p {
++ 	struct list_head inbound;
++ 	struct list_head outbound;
++ 
+++	struct list_head node;
+++
++ 	bool need_ssr_ack;
++ };
++ 
+++static LIST_HEAD(smp2p_instances);
+++
+++/**
+++ * qcom_smp2p_clear_last_value() - forget the cached inbound values of an edge
+++ * @remote_pid:	processor id of the remote end
+++ *
+++ * qcom_smp2p_notify_in() raises an interrupt only for the bits that changed
+++ * since the previous notification, but the SMEM items outlive a remote
+++ * processor's shutdown. A remote that reboots and republishes a value it had
+++ * already published therefore produces no edge at all, and whoever waits on
+++ * that bit waits forever. Call this while the remote is held in reset so that
+++ * its next publish is seen as a change.
+++ */
+++void qcom_smp2p_clear_last_value(unsigned int remote_pid)
+++{
+++	struct qcom_smp2p *smp2p;
+++	struct smp2p_entry *entry;
+++
+++	list_for_each_entry(smp2p, &smp2p_instances, node) {
+++		if (smp2p->remote_pid != remote_pid)
+++			continue;
+++
+++		list_for_each_entry(entry, &smp2p->inbound, node)
+++			entry->last_value = 0;
+++	}
+++}
+++EXPORT_SYMBOL_GPL(qcom_smp2p_clear_last_value);
+++
++ #define CREATE_TRACE_POINTS
++ #include "trace-smp2p.h"
++ 
++@@ -648,6 +678,8 @@ static int qcom_smp2p_probe(struct platform_device *pdev)
++ 	if (ret)
++ 		goto set_wake_irq_fail;
++ 
+++	list_add(&smp2p->node, &smp2p_instances);
+++
++ 	return 0;
++ 
++ set_wake_irq_fail:
++@@ -677,6 +709,8 @@ static void qcom_smp2p_remove(struct platform_device *pdev)
++ 	struct qcom_smp2p *smp2p = platform_get_drvdata(pdev);
++ 	struct smp2p_entry *entry;
++ 
+++	list_del(&smp2p->node);
+++
++ 	dev_pm_clear_wake_irq(&pdev->dev);
++ 
++ 	list_for_each_entry(entry, &smp2p->inbound, node)
++--- a/include/linux/soc/qcom/smem_state.h
+++++ b/include/linux/soc/qcom/smem_state.h
++@@ -59,4 +59,16 @@ static inline void qcom_smem_state_unregister(struct qcom_smem_state *state)
++ 
++ #endif
++ 
+++#if IS_ENABLED(CONFIG_QCOM_SMP2P)
+++
+++void qcom_smp2p_clear_last_value(unsigned int remote_pid);
+++
+++#else
+++
+++static inline void qcom_smp2p_clear_last_value(unsigned int remote_pid)
+++{
+++}
+++
+++#endif
+++
++ #endif
+diff --git a/target/linux/qualcommax/patches-6.18/0959e-net-dsa-an8855-leave-room-for-a-second-802.1Q-tag.patch b/target/linux/qualcommax/patches-6.18/0959e-net-dsa-an8855-leave-room-for-a-second-802.1Q-tag.patch
+new file mode 100644
+index 0000000..1a50738
+--- /dev/null
++++ b/target/linux/qualcommax/patches-6.18/0959e-net-dsa-an8855-leave-room-for-a-second-802.1Q-tag.patch
+@@ -0,0 +1,47 @@
++From: Adriel Santos <adriel@adriel.eu>
++Subject: [PATCH] net: dsa: an8855: leave room for a second 802.1Q tag
++
++The switch's global RX length (GMACCR) is sized for one tag: MTU +
++ETH_HLEN + MTK_TAG_LEN + ETH_FCS_LEN, 1522 bytes at MTU 1500. The
++an8855-8021q tagger sends a VLAN upper's frame with its own tag only, so
++one tag is enough for a port or a VLAN upper of it, but a VLAN upper of
++a VLAN upper (QinQ, wan.20.30) is [20][30] on the CPU link and on the
++wire: a 1500-byte packet makes a 1526-byte frame.
++
++The switch drops such frames at the MAC RX of the port they enter, the
++CPU port included, and counts them in RxBadPktBytes. Measured on a
++Xiaomi AX3000T v2 with wan.20.30: every frame above 1522 bytes was
++dropped in both directions, so TCP over the QinQ interface moved no data
++at all, on the host path and offloaded by the NSS firmware alike.
++
++Add one VLAN_HLEN, which selects the 1536-byte setting at MTU 1500. Do it
++in either tag mode: the NSS bring-up switches the conduit from mtk to
++an8855-8021q at run time, after DSA programmed the CPU port's MTU, and
++the register is only rewritten on an MTU change. (A version that added
++the tag in 8021q mode only was measured to change nothing for exactly
++that reason.)
++
++Signed-off-by: Adriel Santos <adriel@adriel.eu>
++Assisted-by: Claude:claude-opus-5-5
++---
++--- a/drivers/net/dsa/an8855.c
+++++ b/drivers/net/dsa/an8855.c
++@@ -1446,6 +1446,18 @@
++ 
++ 	/* RX length also includes Ethernet header, MTK tag, and FCS length */
++ 	length = new_mtu + ETH_HLEN + MTK_TAG_LEN + ETH_FCS_LEN;
+++	/* ...and room for a second 802.1Q tag. The limit applies at the MAC
+++	 * RX of every port, the CPU port included, and counts every tag in the
+++	 * frame. With the an8855-8021q tagger the MTK tag's 4 bytes cover one
+++	 * tag, but an MTU-sized frame can carry two: a VLAN upper of a VLAN
+++	 * upper (QinQ: wan.20.30 is [20][30] on the CPU link and on the wire,
+++	 * 1526 bytes at MTU 1500), or a customer-tagged frame in a VLAN-unaware
+++	 * bridge. Not only in 8021q mode: the tagger can be switched at run
+++	 * time (the NSS bring-up moves the conduit from mtk to an8855-8021q
+++	 * after boot), and this register is only rewritten when the CPU port's
+++	 * MTU changes, not when the tag protocol does.
+++	 */
+++	length += VLAN_HLEN;
++ 	if (length <= 1522)
++ 		val = AN8855_MAX_RX_PKT_1518_1522;
++ 	else if (length <= 1536)
