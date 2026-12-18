@@ -772,10 +772,9 @@ index 11b7d2d..3e9556b 100644
  	wallys,dr5018s|\
  	yuncore,ax830|\
 diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
-index e727079..c1ae10f 100644
 --- a/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
 +++ b/target/linux/qualcommax/ipq50xx/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
-@@ -91,6 +91,7 @@ case "$FIRMWARE" in
+@@ -91,6 +91,7 @@
  		ath11k_set_macflag
  		;;
  	xiaomi,ax6000|\
@@ -783,14 +782,16 @@ index e727079..c1ae10f 100644
  	xiaomi,redmi-ax5400)
  		caldata_extract "0:art" 0x1000 0x20000
  		;;
-@@ -225,6 +226,7 @@ case "$FIRMWARE" in
- 		ath11k_set_macflag
- 		;;
- 	xiaomi,ax6000|\
-+	xiaomi,mi-router-ax3000t-v2|\
- 	xiaomi,redmi-ax5400)
- 		caldata_extract "0:art" 0x26800 0x20000
- 		;;
+@@ -106,6 +107,9 @@
+ 	;;
+ "ath11k/QCN6122/hw1.0/cal-ahb-b00a040.wifi.bin")
+ 	case "$board" in
++	xiaomi,mi-router-ax3000t-v2)
++		caldata_extract "0:art" 0x26800 0x20000
++		;;
+ 	avm,fritzbox-4050)
+ 		/usr/bin/fritz_cal_extract -i 44 -s 0x484000 -e 0x208 \
+ 			-l 131072 -o /lib/firmware/$FIRMWARE \
 diff --git a/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount b/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount
 index 53c1093..338abeb 100755
 --- a/target/linux/qualcommax/ipq50xx/base-files/etc/init.d/bootcount
