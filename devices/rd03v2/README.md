@@ -18,6 +18,10 @@ The driver changes are adapted from [Stanislaw Pal's IPQ50xx tree](https://githu
 
 The `nss/` overlay carries ADCDS fixes for ECM QoS tags and disables untested offloads. The `boards` entry fetches just two board data files; [boards.sha256](boards.sha256) pins their contents. No NFC service, custom watchdog, first-boot wireless setup, additional VPN software, package signing keys or third-party package servers are imported.
 
+### Base drift
+
+The patch series rewrites Linux 6.18 files from `main`. It does not apply unmodified to `openwrt-25.12`, which ships Linux 6.12, so following the stable release branch needs a rebase of the whole series first. The [upstream workflow](../../.github/workflows/upstream.yml) reports new `v25.12.x` tags but never changes [sources.lock](sources.lock).
+
 ## Validation gates
 
 - Confirm the resolved configuration and image manifest using the [build instructions](../../README.md). Inspect boot logs, stock partition boundaries, NAND model and ECC, calibration data, unique MAC addresses, LEDs, buttons and all four physical ports on the actual unit.
