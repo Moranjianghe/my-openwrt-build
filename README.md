@@ -4,6 +4,10 @@ Experimental device ports on pinned upstream OpenWrt, with hardware-specific acc
 
 **Not ready to flash.** Applying patches does not establish that a build boots, preserves NAND data or accelerates traffic correctly. Builds are produced and published automatically, but every image is experimental: do not flash without recovery access and verified backups.
 
+## Hardware-tested 25.12.5 recipe
+
+The [separate RD03v2 25.12.5 recipe](devices/rd03v2-v25.12.5/README.md) records the AP-only dual-band wifili, wired NSS and LuCI build tested on hardware. See its validation scope and build command. The default recipe and automated builds below are unchanged.
+
 ## Build
 
 Use an unprivileged Linux account, a case-sensitive filesystem, Git, curl and the [OpenWrt build prerequisites](https://openwrt.org/docs/guide-developer/toolchain/install-buildsystem). Use a checkout path without spaces. Each invocation creates a separate workspace under `work/`. The source commits and board data are pinned; the host toolchain is not, and byte-for-byte reproducibility has not been tested.

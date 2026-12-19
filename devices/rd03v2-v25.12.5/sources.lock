@@ -1,0 +1,5 @@
+openwrt openwrt/openwrt f0a60eee2fe051741c643ea6118718aae1ef17fb
+packages openwrt/packages 5caa62e0bc9f7fb9b0c12a23267bceb7724214dd
+luci openwrt/luci 128a7812f4be233c5dd7f7466f534fd888785caf
+nss_packages qosmio/nss-packages 0d970dbf0185e3f53709bd803e8a466598023c57
+boards ADCDS/openwrt-xiaomi-ax3000t-rd03v2 47cb604e5ec938d359d47e7e2132b8897a5d1a68

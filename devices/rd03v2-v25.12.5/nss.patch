@@ -1,0 +1,1301 @@
+diff --git a/qca-nss-clients/Makefile b/qca-nss-clients/Makefile
+index f172027..f273397 100644
+--- a/qca-nss-clients/Makefile
++++ b/qca-nss-clients/Makefile
+@@ -181,7 +181,6 @@ define KernelPackage/qca-nss-drv-pppoe
+   DEPENDS:=@(TARGET_qualcommax||TARGET_ipq806x) \
+ 	   +kmod-qca-nss-drv \
+ 	   +@NSS_DRV_PPPOE_ENABLE \
+-	   +kmod-bonding \
+ 	   +kmod-ppp \
+ 	   +kmod-pppoe
+   FILES:=$(PKG_BUILD_DIR)/pppoe/qca-nss-pppoe.ko
+diff --git a/qca-nss-clients/patches/0001-clients-no-bonding-support-against-mainline.patch b/qca-nss-clients/patches/0001-clients-no-bonding-support-against-mainline.patch
+new file mode 100644
+index 0000000..6382860
+--- /dev/null
++++ b/qca-nss-clients/patches/0001-clients-no-bonding-support-against-mainline.patch
+@@ -0,0 +1,72 @@
++clients: never define BONDING_SUPPORT against mainline bonding
++
++The three sub-Makefiles that build against a bond device gate -DBONDING_SUPPORT
++on the kernel's own CONFIG_BONDING:
++
++    ifneq (,$(filter $(CONFIG_BONDING),y m))
++    ccflags-y += -DBONDING_SUPPORT
++
++but what the define guards is not "the kernel has bonding" - it is "the kernel
++has QSDK's *patched* bonding". nss_connmgr_pppoe.c calls bond_get_id(), and the
++bridge/vlan managers use struct bond_cb; mainline's bonding driver exports
++neither. So on this tree the test is asking the wrong question, and when it
++answers yes the build stops:
++
++  nss_connmgr_pppoe.c:290:26: error: implicit declaration of function
++      'bond_get_id'; did you mean 'find_get_pid'? [-Wimplicit-function-declaration]
++
++Nothing noticed until KMODS=1, because CONFIG_BONDING was simply never set:
++build.sh already strips the +kmod-bonding dependency qca-nss-drv-pppoe declares
++(QSDK boilerplate for LAG over PPPoE), and nothing else pulled bonding in.
++ALL_KMODS selects every module, CONFIG_BONDING becomes m, and the define
++appears - in kmod-qca-nss-drv-pppoe, which is in DEVICE_PACKAGES, so the whole
++NSS build fails.
++
++Point the test at a symbol that does not exist rather than deleting the block,
++so it is obvious what the condition was and what would have to be true to
++restore it.
++
++No behaviour change for this port: with BONDING_SUPPORT undefined, PPPoE over a
++bond master leaves bondid at -1 and the connection is refused - which is what
++already happened here, since the module was always built without the define.
++LAG is not part of this board's topology.
++
++--- a/pppoe/Makefile
+++++ b/pppoe/Makefile
++@@ -5,6 +5,9 @@
++ obj-m += qca-nss-pppoe.o
++ qca-nss-pppoe-objs := nss_connmgr_pppoe.o
++ 
++-ifneq (,$(filter $(CONFIG_BONDING),y m))
+++# BONDING_SUPPORT gates calls into QSDK's patched bonding driver -
+++# bond_get_id() here, struct bond_cb elsewhere. Mainline bonding has neither,
+++# so the define is wrong on this tree whatever CONFIG_BONDING says.
+++ifneq (,$(filter $(CONFIG_BONDING_QSDK_PATCHED),y m))
++ ccflags-y += -DBONDING_SUPPORT
++ endif
++--- a/bridge/Makefile
+++++ b/bridge/Makefile
++@@ -15,6 +15,9 @@
++ ccflags-y += -DNSS_BRIDGE_MGR_PPE_SUPPORT
++ endif
++ 
++-ifneq (,$(filter $(CONFIG_BONDING),y m))
+++# BONDING_SUPPORT gates calls into QSDK's patched bonding driver -
+++# bond_get_id() here, struct bond_cb elsewhere. Mainline bonding has neither,
+++# so the define is wrong on this tree whatever CONFIG_BONDING says.
+++ifneq (,$(filter $(CONFIG_BONDING_QSDK_PATCHED),y m))
++ ccflags-y += -DBONDING_SUPPORT
++ endif
++--- a/vlan/Makefile
+++++ b/vlan/Makefile
++@@ -11,6 +11,9 @@
++ ccflags-y += -DNSS_VLAN_MGR_DEBUG_LEVEL=4
++ ccflags-y += -Wall -Werror
++ 
++-ifneq (,$(filter $(CONFIG_BONDING),y m))
+++# BONDING_SUPPORT gates calls into QSDK's patched bonding driver -
+++# bond_get_id() here, struct bond_cb elsewhere. Mainline bonding has neither,
+++# so the define is wrong on this tree whatever CONFIG_BONDING says.
+++ifneq (,$(filter $(CONFIG_BONDING_QSDK_PATCHED),y m))
++ ccflags-y += -DBONDING_SUPPORT
++ endif
+diff --git a/qca-nss-drv/patches/0029-ipq50xx-nss-core-boot-reset-pulse.patch b/qca-nss-drv/patches/0029-ipq50xx-nss-core-boot-reset-pulse.patch
+new file mode 100644
+index 0000000..4690dfa
+--- /dev/null
++++ b/qca-nss-drv/patches/0029-ipq50xx-nss-core-boot-reset-pulse.patch
+@@ -0,0 +1,90 @@
++--- a/nss_hal/ipq50xx/nss_hal_pvt.c
+++++ b/nss_hal/ipq50xx/nss_hal_pvt.c
++@@ -29,6 +29,7 @@
++ #include <linux/of_address.h>
++ #include <linux/regulator/consumer.h>
++ #include <linux/reset.h>
+++#include <linux/delay.h>
++ #include "nss_hal.h"
++ #include "nss_core.h"
++ 
++@@ -62,7 +63,10 @@
++ /*
++  * Core GCC reset
++  */
++-#define NSS_CORE_GCC_RESET 0x00000007
+++/* bits: 0 AXI,1 AHB,2 NC_AXI,3 DBG,6 UTCM,7 CORE. Mainline 6.12 leaves these
+++ * de-asserted at probe, so we PULSE all six (assert then de-assert, see
+++ * __nss_hal_core_reset) to give the UBI32 core a real reset edge. */
+++#define NSS_CORE_GCC_RESET 0x000000cf
++ 
++ /*
++  * GCC reset
++@@ -268,18 +272,56 @@
++ 	uint32_t value;
++ 
++ 	/*
++-	 * Apply ubi32 core reset
+++	 * Hold the ubi32 core in CSM reset across the WHOLE sequence, the way the
+++	 * ipq60xx HAL does, instead of de-asserting the GCC resets first and
+++	 * leaving the core briefly free-running.
+++	 *
+++	 * This is LOAD-BEARING, and not for the reason you would guess. It barely
+++	 * moves the core's boot success rate (measured 50% -> 67% over 33 cold
+++	 * boots, p~0.33 -- noise). What it decides is whether the core that boots
+++	 * can TRANSMIT. With the stock ordering the core boots, prints "booted
+++	 * successfully", raises interrupts and services N2H (wire->host) perfectly
+++	 * -- while silently swallowing every H2N (host->wire) frame. Measured on
+++	 * the identical kernel and config, only this sequence differing:
+++	 *
+++	 *            host->NSS   NSS->wire   GMAC MIB   ping gateway
+++	 *   stock        87          1        frozen     100% loss
+++	 *   this        +35         +33        +35       0% loss
+++	 *
+++	 * The firmware reports no drop and no error for the 86 it ate, and nothing
+++	 * at boot time distinguishes the two states, so this failure is invisible
+++	 * to every health check except an actual transmit. On a box that routes,
+++	 * accelerated flows stay inside the firmware (RX GMAC -> fast path -> TX
+++	 * GMAC) and never need H2N, which is why it can look fine there and still
+++	 * take a bridge-only AP completely off the network.
++ 	 */
++ 	nss_write_32(map, NSS_REGS_RESET_CTRL_OFFSET, 0x1);
++ 
++ 	/*
++-	 * De-assert reset
+++	 * Mainline 6.12 leaves the GCC UBI0 resets DE-asserted at probe (measured
+++	 * 0x0), so the core free-runs from a garbage PC and never boots. Give the
+++	 * whole UBI0 block a clean reset PULSE (assert -> de-assert) for a real
+++	 * edge. The boot config MUST be written AFTER the GCC de-assert -- the
+++	 * assert clears the CSM config regs (observed AMC/IFETCH reading back 0),
+++	 * RESET_CTRL included, hence the re-assert below.
++ 	 */
++ 	value = nss_read_32(nss_misc_reset, 0x0);
+++	value |= NSS_CORE_GCC_RESET;
+++	nss_write_32(nss_misc_reset, 0x0, value);
+++	udelay(100);
+++	value = nss_read_32(nss_misc_reset, 0x0);
++ 	value &= ~NSS_CORE_GCC_RESET;
++ 	nss_write_32(nss_misc_reset, 0x0, value);
++ 
++ 	/*
+++	 * Re-assert the CSM reset with NO delay in between: any gap here lets the
+++	 * core fetch from the stale boot address. ipq60xx wants a 10-20 cycle
+++	 * settle after the GCC de-assert -- take it with the core safely held.
+++	 */
+++	nss_write_32(map, NSS_REGS_RESET_CTRL_OFFSET, 0x1);
+++	usleep_range(10, 20);
+++
+++	/*
++ 	 * Program address configuration
++ 	 */
++ 	nss_write_32(map, NSS_REGS_CORE_AMC_OFFSET, 0x1);
++@@ -298,7 +340,7 @@
++ 	nss_write_32(map, NSS_REGS_CORE_IFETCH_RANGE_OFFSET, 0xBF004001);
++ 
++ 	/*
++-	 * De-assert ubi32 core reset
+++	 * De-assert ubi32 core (CSM) reset -> core fetches from boot addr
++ 	 */
++ 	nss_write_32(map, NSS_REGS_RESET_CTRL_OFFSET, 0x0);
++ 
+diff --git a/qca-nss-drv/patches/0031-nss-meminfo-map-block-table-noncacheable.patch b/qca-nss-drv/patches/0031-nss-meminfo-map-block-table-noncacheable.patch
+new file mode 100644
+index 0000000..2f17ed2
+--- /dev/null
++++ b/qca-nss-drv/patches/0031-nss-meminfo-map-block-table-noncacheable.patch
+@@ -0,0 +1,58 @@
++Map the NSS meminfo block table non-cacheable.
++
++The block table tells the UBI32 firmware where n2h_rings, h2n_rings,
++nss_if_mem_map, the debug log descriptor and its DDR heap live. The core is not
++cache-coherent with the ARM (nss@40000000 has no dma-coherent property), and
++nss_meminfo_init_block_lists() no longer flushes the table: 0004-nss-drv-rework-
++NSS_CORE_DMA_CACHE_MAINT-ops removed the NSS_CORE_DMA_CACHE_MAINT() call and put
++nothing in its place, leaving a comment that promises a flush above a bare
++NSS_CORE_DSB() -- dsb(sy), ordering only. The two neighbouring sites in the same
++file were converted to dma_sync_single_*() because they are kmalloc'd and have a
++dma_addr_t; this one is an ioremap VA and has none, so it was simply dropped.
++
++Mapped write-back cacheable, the firmware read whichever subset of the table had
++been evicted to DRAM by the time it booted, making the boot nondeterministic:
++measured over 60+ cold boots, ~62% came up, ~20% booted then asserted
++("COREDUMP COMPLETE" -> kernel panic -> reboot loop), ~18% never signalled at
++all. Same image every time.
++
++ioremap_wc() is Normal non-cacheable on arm64, which keeps the struct-field and
++strcmp(r->name, ...) accesses legal (plain ioremap() would be Device memory and
++fault on unaligned access) and makes the existing DSB sufficient.
++
++--- a/nss_meminfo.c
+++++ b/nss_meminfo.c
++@@ -751,7 +751,32 @@
++ 	}
++ 
++ 	map = &mem_ctx->meminfo_map;
++-	map->start = (uint32_t *)ioremap_cache(meminfo_start[1], NSS_MEMINFO_MAP_SIZE);
+++	/*
+++	 * Map the meminfo block table NON-cacheable.
+++	 *
+++	 * This table is how the firmware learns where n2h_rings, h2n_rings,
+++	 * nss_if_mem_map, the debug log descriptor and its DDR heap actually live,
+++	 * and the UBI32 is not cache-coherent with the ARM (nss@40000000 has no
+++	 * dma-coherent property). nss_meminfo_init_block_lists() used to flush it
+++	 * with NSS_CORE_DMA_CACHE_MAINT(), but 0004-nss-drv-rework-... deleted that
+++	 * call without a replacement -- the two neighbouring sites in this file got
+++	 * converted to dma_sync_single_*() because they are kmalloc'd and have a
+++	 * dma_addr_t, while this one is an ioremap VA and has none. What is left is
+++	 * a comment promising a flush above a bare NSS_CORE_DSB(), which is dsb(sy)
+++	 * -- ordering only, no cache maintenance.
+++	 *
+++	 * Mapped write-back cacheable, the core therefore read whichever subset of
+++	 * the ~16 dirty lines had happened to be evicted by the time it booted,
+++	 * which is what made the boot nondeterministic: all clean -> boots; a
+++	 * pointer needed late is stale -> boots then asserts (COREDUMP); a pointer
+++	 * needed early is stale -> never signals at all (SILENT).
+++	 *
+++	 * ioremap_wc() gives Normal non-cacheable on arm64, so the struct-field and
+++	 * strcmp(r->name, ...) accesses below stay legal -- plain ioremap() would be
+++	 * Device memory and would fault on unaligned access -- and the existing DSB
+++	 * is finally sufficient. One 4 KB page, touched once at probe.
+++	 */
+++	map->start = (uint32_t *)ioremap_wc(meminfo_start[1], NSS_MEMINFO_MAP_SIZE);
++ 	if (!map->start) {
++ 		nss_info_always("%px: failed to remap meminfo map\n", nss_ctx);
++ 		return false;
+diff --git a/qca-nss-drv/patches/0032-nss-log-show-full-coredump.patch b/qca-nss-drv/patches/0032-nss-log-show-full-coredump.patch
+new file mode 100644
+index 0000000..2b480c4
+--- /dev/null
++++ b/qca-nss-drv/patches/0032-nss-log-show-full-coredump.patch
+@@ -0,0 +1,23 @@
++Print enough of the firmware log ring to see why it died.
++
++Each trapped thread dumps 8 lines, so a 25-line tail only ever showed ~3 idle
++threads -- the firmware's own reason, "Error: ASSERTION FAILED main[565]: BOOTUP
++FAILED. Check the GDB backtrace", always scrolled off. It appeared exactly once
++in a 3.3 MB serial capture, by luck.
++
++--- a/nss_log.h
+++++ b/nss_log.h
++@@ -45,7 +45,12 @@
++  * This number should be lower than the minimum size of the logbuf
++  * which 32 right now.
++  */
++-#define NSS_LOG_COREDUMP_LINE_NUM	25
+++/*
+++ * 25 was useless for diagnosis: each trapped thread dumps 8 lines, so the tail
+++ * of the ring only ever showed ~3 idle threads and the firmware's own reason --
+++ * "Error: ASSERTION FAILED main[565]: BOOTUP FAILED" -- always scrolled off.
+++ */
+++#define NSS_LOG_COREDUMP_LINE_NUM	250
++ 
++ /*
++  * Saves the ring buffer address for logging per NSS core
+diff --git a/qca-nss-ecm/patches/0026-frontends-nss-dsa-conduit-awareness.patch b/qca-nss-ecm/patches/0026-frontends-nss-dsa-conduit-awareness.patch
+new file mode 100644
+index 0000000..4e2623b
+--- /dev/null
++++ b/qca-nss-ecm/patches/0026-frontends-nss-dsa-conduit-awareness.patch
+@@ -0,0 +1,115 @@
++--- a/frontends/nss/ecm_nss_common.h
+++++ b/frontends/nss/ecm_nss_common.h
++@@ -34,6 +34,86 @@
++ 
++ #include <net/xfrm.h>
++ 
+++#if IS_ENABLED(CONFIG_NET_DSA)
+++#include <net/dsa.h>
+++
+++/*
+++ * ecm_nss_common_dsa_lower_walk()
+++ *	netdev_walk_all_lower_dev_rcu() callback: record the CPU conduit of the
+++ *	first DSA user port found below a bridge, and stop the walk.
+++ */
+++static int __maybe_unused ecm_nss_common_dsa_lower_walk(struct net_device *lower_dev,
+++							struct netdev_nested_priv *priv)
+++{
+++	struct net_device **conduit = (struct net_device **)priv->data;
+++
+++	if (dsa_user_dev_check(lower_dev)) {
+++		struct dsa_port *dp = dsa_port_from_netdev(lower_dev);
+++
+++		if (!IS_ERR_OR_NULL(dp)) {
+++			struct net_device *c = dsa_port_to_conduit(dp);
+++
+++			if (c) {
+++				*conduit = c;
+++				return 1;	/* found - stop walking */
+++			}
+++		}
+++	}
+++	return 0;
+++}
+++#endif
+++
+++/*
+++ * ecm_nss_common_dsa_conduit_get()
+++ *	Map a netdev that the NSS does not know to the NSS-registered GMAC
+++ *	conduit that carries it, so ECM's interface-number lookup succeeds:
+++ *
+++ *	  - a DSA user port (lan3/lan4 on the AN8855) -> its CPU conduit
+++ *	    (eth0/eth1), because the NSS only knows the conduit netdevs; and
+++ *	  - a Linux bridge whose member is a DSA user port (br-lan over lan3,
+++ *	    br-wan over lan4) -> the conduit of that DSA member, so a routed
+++ *	    flow whose L3 device is the bridge still resolves to eth0/eth1
+++ *	    instead of returning -1 at the top of the ECM hierarchy.
+++ *
+++ *	Returns dev unchanged when it is neither (or DSA is disabled).
+++ */
+++static inline struct net_device *ecm_nss_common_dsa_conduit_get(struct net_device *dev)
+++{
+++#if IS_ENABLED(CONFIG_NET_DSA)
+++	if (dsa_user_dev_check(dev)) {
+++		struct dsa_port *dp = dsa_port_from_netdev(dev);
+++
+++		if (!IS_ERR_OR_NULL(dp)) {
+++			struct net_device *conduit = dsa_port_to_conduit(dp);
+++
+++			if (conduit) {
+++				return conduit;
+++			}
+++		}
+++		return dev;
+++	}
+++
+++	/*
+++	 * Bridge over a DSA user port. ECM's hierarchy walk runs in
+++	 * softirq/process context without RTNL, so iterate the bridge's lower
+++	 * devices under RCU.
+++	 */
+++	if (netif_is_bridge_master(dev)) {
+++		struct net_device *conduit = NULL;
+++		struct netdev_nested_priv priv = { .data = (void *)&conduit };
+++
+++		rcu_read_lock();
+++		netdev_walk_all_lower_dev_rcu(dev, ecm_nss_common_dsa_lower_walk, &priv);
+++		rcu_read_unlock();
+++
+++		if (conduit) {
+++			return conduit;
+++		}
+++	}
+++#endif
+++	return dev;
+++}
+++
++ /*
++  * This macro converts ECM ip_addr_t to NSS IPv6 address
++  */
++@@ -67,6 +147,12 @@
++ static inline int32_t ecm_nss_common_get_interface_number_by_dev(struct net_device *dev)
++ {
++ 	/*
+++	 * ECM DSA bridge: a DSA user port (or a bridge over one) is unknown to
+++	 * the NSS; use its CPU conduit (the NSS GMAC) for the lookup instead.
+++	 */
+++	dev = ecm_nss_common_dsa_conduit_get(dev);
+++
+++	/*
++ 	 * nss_interface_num for all IPsec tunnels will always be the one specific to acceleration engine.
++ 	 */
++ 	if (dev->type == ECM_ARPHRD_IPSEC_TUNNEL_TYPE) {
++@@ -89,6 +175,12 @@
++ static inline int32_t ecm_nss_common_get_interface_number_by_dev_type(struct net_device *dev, uint32_t type)
++ {
++ 	/*
+++	 * ECM DSA bridge: a DSA user port (or a bridge over one) is unknown to
+++	 * the NSS; use its CPU conduit (the NSS GMAC) for the lookup instead.
+++	 */
+++	dev = ecm_nss_common_dsa_conduit_get(dev);
+++
+++	/*
++ 	 * nss_interface_num for all IPsec tunnels will always be the one specific to acceleration engine.
++ 	 */
++ 	if ((dev->type == ECM_ARPHRD_IPSEC_TUNNEL_TYPE) && !type) {
+diff --git a/qca-nss-ecm/patches/0027-ecm-nss-dsa-tag8021q-precise-egress.patch b/qca-nss-ecm/patches/0027-ecm-nss-dsa-tag8021q-precise-egress.patch
+new file mode 100644
+index 0000000..ed16faa
+--- /dev/null
++++ b/qca-nss-ecm/patches/0027-ecm-nss-dsa-tag8021q-precise-egress.patch
+@@ -0,0 +1,244 @@
++ecm: put the egress tag_8021q VID in NSS rules so routed frames deliver precisely
++
++ECM resolves a DSA user port (or a bridge over one) to its bare GMAC conduit
++(patch 0026), so routed rules carry no VLAN and the NSS firmware emits the
++forwarded frames UNTAGGED on the conduit. The AN8855 classifies untagged CPU
++ingress into the CPU port's PVID - pinned to the all-ports VID 0 - and FLOODS.
++That delivers (it is what the 895 Mbit/s-era builds relied on implicitly), but
++switch flood replication is gated by the slowest member port: a 100 Mb/s
++device on the LAN caps every routed flow near its own link speed (measured:
++~60 Mbit/s TCP with such a port in the flood set, 860 Mbit/s without).
++
++Instead, put each side's tag_8021q VID into vlan_primary_rule: the 'to' side
++VID as egress_vlan_tag (flow-direction egress) and the 'from' side VID as
++ingress_vlan_tag (return-direction egress; it also matches the tag the CPU
++port itself adds on ingress frames, since the CPU port's per-VID egress
++tagging is TAGGED for every tag_8021q VID). The switch then ARL-forwards
++within that VID to exactly the learned port - verified by raw-frame injection:
++bridge-VID-tagged frames deliver 5/5 with zero flood leak.
++
++The VID is taken from each side's INNERMOST hierarchy element
++([x_ifaces_first]) - the same element whose AE number became the rule's
++flow/return interface number - which in every DSA-backed topology is the DSA
++user port itself (ecm_interface_heirarchy_construct() descends br-lan/lanN,
++br-wan/lanN and pppoe-wan -> br-wan -> lanN all the way to the port). Outer
++elements are never consulted: a bridge at the top of the list does not imply
++the flow egresses a DSA port (it may egress a Wi-Fi member of the same
++bridge). The helper additionally refuses to yield a VID when the switch does
++not run a tag_8021q tagger (the VID would be meaningless to e.g. qca8k) and
++when the port's bridge is VLAN-aware (delivery then follows the bridge's real
++VLANs; the vsc73xx tagger's own xmit refuses the bridge VID in that case
++too, and the port's PVID is the bridge PVID so NSS-ingress frames would not
++carry the tag_8021q VID either).
++
++Routed connections only; a rule already claimed by a real VLAN interface (or
++the bridged passthrough) is left alone. VID 0 doubles as "not DSA-backed", so
++non-DSA topologies are untouched.
++
++Gate per side, not both-sides-combined: when the L3 interface is itself a VLAN
++netdev (br-lan.1 over a vlan_filtering bridge - the standard OpenWrt shape),
++the stock VLAN branch legitimately claims that side of the rule, and a
++combined gate then skips the DSA side entirely, leaving its egress on the
++flood path. Measured on the target: combined gate = 55 Mbit/s TCP (flood,
++gated by a 100 Mb/s member port); per-side gate = 940 Mbit/s TCP at 98.9%
++idle, 14 retransmits, zero flood leak.
++
++--- a/frontends/nss/ecm_nss_common.h
+++++ b/frontends/nss/ecm_nss_common.h
++@@ -114,6 +114,72 @@
++ 	return dev;
++ }
++ 
+++#if IS_ENABLED(CONFIG_NET_DSA)
+++#include <linux/dsa/8021q.h>
+++#include <linux/if_bridge.h>
+++#endif
+++
+++/*
+++ * ecm_nss_common_dsa_8021q_vid_get()
+++ *	The tag_8021q VID that delivers a frame PRECISELY to `dev` when dev is
+++ *	a DSA user port whose switch runs a tag_8021q tagger:
+++ *
+++ *	  - a bridged DSA user port  -> its bridge's tag_8021q VID (the switch
+++ *	    then ARL-forwards within that VID to the learned port), but only
+++ *	    while the bridge is NOT VLAN-aware: a VLAN-aware bridge delivers by
+++ *	    its real VLANs and the tagger itself refuses the bridge VID then
+++ *	    (see vsc73xx_xmit());
+++ *	  - a standalone DSA user port -> its standalone VID (members: the port
+++ *	    and its CPU conduit only).
+++ *
+++ *	Returns 0 (never a tag_8021q VID) when dev is not a DSA user port, the
+++ *	switch does not run a tag_8021q tagger, or the bridge is VLAN-aware -
+++ *	callers use the value as both VID and found-flag. Bridge masters are
+++ *	deliberately NOT resolved here: a bridge above the interface list does
+++ *	not imply the flow egresses a DSA port (it may egress a Wi-Fi or other
+++ *	non-DSA member of the same bridge), so only the port itself is ever a
+++ *	valid anchor.
+++ */
+++static inline uint16_t ecm_nss_common_dsa_8021q_vid_get(struct net_device *dev)
+++{
+++#if IS_ENABLED(CONFIG_NET_DSA)
+++	struct dsa_port *dp;
+++	struct net_device *br;
+++
+++	if (!dsa_user_dev_check(dev)) {
+++		return 0;
+++	}
+++
+++	dp = dsa_port_from_netdev(dev);
+++	if (IS_ERR_OR_NULL(dp)) {
+++		return 0;
+++	}
+++
+++	/*
+++	 * Only a tag_8021q tagger delivers by these VIDs. On any other tag
+++	 * protocol (e.g. qca8k) the switch knows nothing of them and the
+++	 * inserted tag would break delivery outright.
+++	 */
+++	if (!dp->ds->tag_8021q_ctx) {
+++		return 0;
+++	}
+++
+++	br = dsa_port_bridge_dev_get(dp);
+++	if (br) {
+++		unsigned int bridge_num = dsa_port_bridge_num_get(dp);
+++
+++		if (!bridge_num || br_vlan_enabled(br)) {
+++			return 0;
+++		}
+++		return dsa_tag_8021q_bridge_vid(bridge_num);
+++	}
+++
+++	return dsa_tag_8021q_standalone_vid(dp);
+++#else
+++	return 0;
+++#endif
+++}
+++
++ /*
++  * This macro converts ECM ip_addr_t to NSS IPv6 address
++  */
++--- a/frontends/nss/ecm_nss_ported_ipv4.c
+++++ b/frontends/nss/ecm_nss_ported_ipv4.c
++@@ -1091,6 +1091,68 @@
++ 		}
++ 	}
++ 
+++	/*
+++	 * DSA/tag_8021q precise egress. ECM resolved the flow's L2 endpoints to
+++	 * bare GMAC conduits (ecm_nss_common_dsa_conduit_get()), so this rule
+++	 * carries no VLAN and the NSS emits routed frames UNTAGGED on the
+++	 * conduit. The switch then classifies them into the CPU port's PVID
+++	 * (pinned to the all-ports VID 0) and FLOODS - delivery works but is
+++	 * gated by the slowest member port. Put each side's tag_8021q VID in the
+++	 * rule instead, so the switch ARL-forwards precisely: the 'to' side VID
+++	 * as egress_vlan_tag (flow-direction egress), the 'from' side VID as
+++	 * ingress_vlan_tag (return-direction egress; it also matches the tag the
+++	 * CPU port itself puts on ingress frames, since the per-VID egress
+++	 * tagging on the CPU port is TAGGED for every tag_8021q VID).
+++	 *
+++	 * Routed connections only, and only when no real VLAN interface already
+++	 * claimed the rule. The VID comes from each side's INNERMOST interface
+++	 * ([x_ifaces_first]) - the same element whose AE number became the
+++	 * rule's flow/return interface - which in every DSA-backed topology is
+++	 * the DSA user port itself (br-lan/lanN, br-wan/lanN and
+++	 * pppoe-wan -> br-wan -> lanN all resolve it there). Outer list
+++	 * elements are never consulted: a bridge at the top of the list does
+++	 * not imply the flow egresses a DSA port (it may egress a Wi-Fi
+++	 * member of the same bridge). VID 0 means "not DSA/tag_8021q" and
+++	 * leaves the rule alone.
+++	 */
+++	if (ecm_db_connection_is_routed_get(feci->ci)) {
+++		uint16_t dsa_vid;
+++		struct net_device *dsa_dev;
+++
+++		/*
+++		 * Gate PER SIDE, not combined: an L3 interface that is itself a
+++		 * VLAN netdev (br-lan.1 on a vlan_filtering bridge is the common
+++		 * case) legitimately claims its own side via the VLAN branch
+++		 * above, and the OTHER side still needs its tag_8021q VID or its
+++		 * egress falls back to the PVID-0 flood.
+++		 */
+++		dsa_dev = NULL;
+++		if (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
+++			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(to_ifaces[to_ifaces_first]));
+++		if (dsa_dev) {
+++			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dev_put(dsa_dev);
+++			if (dsa_vid) {
+++				nircm->vlan_primary_rule.egress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
+++				nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
+++				DEBUG_TRACE("%px: dsa egress vid: %u\n", feci, dsa_vid);
+++			}
+++		}
+++
+++		dsa_dev = NULL;
+++		if (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
+++			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(from_ifaces[from_ifaces_first]));
+++		if (dsa_dev) {
+++			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dev_put(dsa_dev);
+++			if (dsa_vid) {
+++				nircm->vlan_primary_rule.ingress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
+++				nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
+++				DEBUG_TRACE("%px: dsa ingress vid: %u\n", feci, dsa_vid);
+++			}
+++		}
+++	}
+++
++ #ifdef ECM_CLASSIFIER_OVS_ENABLE
++ 		/*
++ 		 * Copy the both primary and secondary (if exist) VLAN tags.
++--- a/frontends/nss/ecm_nss_ported_ipv6.c
+++++ b/frontends/nss/ecm_nss_ported_ipv6.c
++@@ -1053,6 +1053,50 @@
++ 		}
++ 	}
++ 
+++	/*
+++	 * DSA/tag_8021q precise egress - see the IPv4 twin in
+++	 * ecm_nss_ported_ipv4.c for the full story. Without this, routed frames
+++	 * leave the NSS untagged and are flood-delivered via the CPU port's
+++	 * PVID-0 fallback, gated by the slowest member port.
+++	 */
+++	if (ecm_db_connection_is_routed_get(feci->ci)) {
+++		uint16_t dsa_vid;
+++		struct net_device *dsa_dev;
+++
+++		/*
+++		 * Gate PER SIDE, not combined: an L3 interface that is itself a
+++		 * VLAN netdev (br-lan.1 on a vlan_filtering bridge is the common
+++		 * case) legitimately claims its own side via the VLAN branch
+++		 * above, and the OTHER side still needs its tag_8021q VID or its
+++		 * egress falls back to the PVID-0 flood.
+++		 */
+++		dsa_dev = NULL;
+++		if (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
+++			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(to_ifaces[to_ifaces_first]));
+++		if (dsa_dev) {
+++			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dev_put(dsa_dev);
+++			if (dsa_vid) {
+++				nircm->vlan_primary_rule.egress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
+++				nircm->valid_flags |= NSS_IPV6_RULE_CREATE_VLAN_VALID;
+++				DEBUG_TRACE("%px: dsa egress vid: %u\n", feci, dsa_vid);
+++			}
+++		}
+++
+++		dsa_dev = NULL;
+++		if (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
+++			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(from_ifaces[from_ifaces_first]));
+++		if (dsa_dev) {
+++			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dev_put(dsa_dev);
+++			if (dsa_vid) {
+++				nircm->vlan_primary_rule.ingress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
+++				nircm->valid_flags |= NSS_IPV6_RULE_CREATE_VLAN_VALID;
+++				DEBUG_TRACE("%px: dsa ingress vid: %u\n", feci, dsa_vid);
+++			}
+++		}
+++	}
+++
++ #ifdef ECM_CLASSIFIER_OVS_ENABLE
++ 		/*
++ 		 * Copy the both primary and secondary (if exist) VLAN tags.
+diff --git a/qca-nss-ecm/patches/0028-ecm-nss-dsa-bridged-tags.patch b/qca-nss-ecm/patches/0028-ecm-nss-dsa-bridged-tags.patch
+new file mode 100644
+index 0000000..1f8e39e
+--- /dev/null
++++ b/qca-nss-ecm/patches/0028-ecm-nss-dsa-bridged-tags.patch
+@@ -0,0 +1,59 @@
++ecm: include DSA tag_8021q metadata for bridged TCP/UDP rules
++
++A bridged lan3 to
++phy1-ap0 connection resolves to NSS interfaces 1 and 32, but patch 0027
++skips DSA VLAN metadata for is_routed=0. Apply the same per-side DSA lookup
++to bridged connections. The existing helper leaves non-DSA interfaces,
++non-tag_8021q switches and VLAN-aware bridges alone. Existing VLAN rule
++fields remain protected by the per-side NOT_CONFIGURED checks.
++
++Observed: new wired-to-WiFi iperf control flows stall with ECM enabled,
++while new flows with ECM IPv4 stopped complete. This motivates the patch
++and the correction restored accelerated IPv4 bridging. IPv6 is compile-only
++until a separate runtime test. No change to bridge/routed rule flags.
++
++--- a/frontends/nss/ecm_nss_ported_ipv4.c
+++++ b/frontends/nss/ecm_nss_ported_ipv4.c
++@@ -1094,7 +1094,7 @@
++ 	/*
++ 	 * DSA/tag_8021q precise egress. ECM resolved the flow's L2 endpoints to
++ 	 * bare GMAC conduits (ecm_nss_common_dsa_conduit_get()), so this rule
++-	 * carries no VLAN and the NSS emits routed frames UNTAGGED on the
+++	 * would otherwise carry no VLAN and the NSS emits frames UNTAGGED on the
++ 	 * conduit. The switch then classifies them into the CPU port's PVID
++ 	 * (pinned to the all-ports VID 0) and FLOODS - delivery works but is
++ 	 * gated by the slowest member port. Put each side's tag_8021q VID in the
++@@ -1104,7 +1104,7 @@
++ 	 * CPU port itself puts on ingress frames, since the per-VID egress
++ 	 * tagging on the CPU port is TAGGED for every tag_8021q VID).
++ 	 *
++-	 * Routed connections only, and only when no real VLAN interface already
+++	 * Routed and bridged connections, only when no real VLAN interface already
++ 	 * claimed the rule. The VID comes from each side's INNERMOST interface
++ 	 * ([x_ifaces_first]) - the same element whose AE number became the
++ 	 * rule's flow/return interface - which in every DSA-backed topology is
++@@ -1115,7 +1115,7 @@
++ 	 * member of the same bridge). VID 0 means "not DSA/tag_8021q" and
++ 	 * leaves the rule alone.
++ 	 */
++-	if (ecm_db_connection_is_routed_get(feci->ci)) {
+++	{
++ 		uint16_t dsa_vid;
++ 		struct net_device *dsa_dev;
++ 
++--- a/frontends/nss/ecm_nss_ported_ipv6.c
+++++ b/frontends/nss/ecm_nss_ported_ipv6.c
++@@ -1055,11 +1055,11 @@
++ 
++ 	/*
++ 	 * DSA/tag_8021q precise egress - see the IPv4 twin in
++-	 * ecm_nss_ported_ipv4.c for the full story. Without this, routed frames
+++	 * ecm_nss_ported_ipv4.c for the full story. Routed and bridged frames otherwise
++ 	 * leave the NSS untagged and are flood-delivered via the CPU port's
++ 	 * PVID-0 fallback, gated by the slowest member port.
++ 	 */
++-	if (ecm_db_connection_is_routed_get(feci->ci)) {
+++	{
++ 		uint16_t dsa_vid;
++ 		struct net_device *dsa_dev;
++ 
+diff --git a/qca-nss-ecm/patches/0029-ecm-nss-vlan-aware-bridge-wifi.patch b/qca-nss-ecm/patches/0029-ecm-nss-vlan-aware-bridge-wifi.patch
+new file mode 100644
+index 0000000..ee8a876
+--- /dev/null
++++ b/qca-nss-ecm/patches/0029-ecm-nss-vlan-aware-bridge-wifi.patch
+@@ -0,0 +1,408 @@
++ecm: fix NSS VLAN tags for Wi-Fi flows over a VLAN-aware DSA bridge
++
++With br-lan vlan_filtering=1 on the RD03v2 (AN8855, tag_8021q tagger, CPU
++port a tagged member of every bridge VLAN per 999-2762), accelerated flows
++between a Wi-Fi VAP and anything else stalled as soon as ECM pushed the rule,
++because the rule's VLAN tags did not match the frames on either side. With
++ECM's IPv4 front end stopped, the same flows passed.
++
++1. Bridged DSA port <-> VAP: no tag on the conduit side.
++
++   ecm_nss_common_dsa_8021q_vid_get() returns 0 for a port of a VLAN-aware
++   bridge, and the NSS frontend never reads ECM's bridge VLAN filter data, so
++   the rule carried no VLAN. Frames from the switch arrive on eth1 tagged with
++   the bridge VID; the NSS forwarded them to the VAP with a 4-byte shifted
++   Ethernet header (seen on the client: "00:01:81:00:00:14 >
++   00:02:02:00:00:00" for 02:00:00:00:00:01 > 02:00:00:00:00:02 on VLAN 20).
++   Clients drop that unless the shifted DA happens to be multicast: a BCM43455
++   and an RT3070 received 0 of ~9000 UDP frames on VLAN 1 and VLAN 20, a
++   QCA9377 received all of them by luck. Frames towards the switch left the
++   NSS untagged and fell into the CPU port's all-ports PVID.
++
++   For a tag_8021q DSA user port of a VLAN-aware bridge, take the VLAN ECM
++   recorded for that port in ci->vlan_filter, whatever the port's untagged
++   flag, and only when both directions recorded the same VID for the port
++   (flow ingress/return egress for the 'from' side, flow egress/return
++   ingress for the 'to' side). ecm_db_connection_add_vlan_filter() carries
++   one side's VID into the other side's walk and br_fdb_find_vid_by_mac()
++   returns the newest FDB entry for a MAC in any VLAN, so the entries can disagree
++   (a routed flow through the bridge master to a trunk port, a host using
++   one MAC on several VLANs); such a connection is refused acceleration
++   instead of getting a wrong or missing tag.
++
++2. Routed VAP <-> WAN over br-lan.N: a tag on the Wi-Fi side.
++
++   The stock VLAN branch copies the br-lan.N VID into the rule for the whole
++   side, but the side's innermost interface is the VAP, an untagged bridge
++   member that never sees the tag. Drop the primary tag of a side when it
++   comes from a VLAN netdev on a VLAN-filtering bridge and the innermost
++   interface is a non-DSA bridge port that is untagged in that VLAN. DSA
++   ports keep the tag: their conduit carries it.
++
++Measured with this patch (RD03v2, K1 image, br-lan VLAN 1 untagged lan2-4,
++VLAN 20 tagged, rd03v2-iot SSID on VLAN 20):
++  bridged UDP wired->Wi-Fi: BCM43455 3810/3810, RT3070 3622/3806 (2.4 GHz),
++  QCA9377 3809/3809, correct headers; TCP both directions accelerated
++  (85/87, 7-12, 68/214 Mbit/s); Wi-Fi->wired frames leave untagged on VLAN 1
++  and tagged on VLAN 20.
++
++Not covered: non-ported and multicast rules; routed flows between two VLANs
++of the same bridge are still refused by ecm_db_connection_add_vlan_filter()
++(slow path, correct), as are bridged flows to a host that uses one MAC on
++several VLANs of the bridge.
++
++--- a/frontends/nss/ecm_nss_common.h
+++++ b/frontends/nss/ecm_nss_common.h
++@@ -114,9 +114,10 @@
++ 	return dev;
++ }
++ 
+++#include <linux/if_bridge.h>
+++#include <linux/if_vlan.h>
++ #if IS_ENABLED(CONFIG_NET_DSA)
++ #include <linux/dsa/8021q.h>
++-#include <linux/if_bridge.h>
++ #endif
++ 
++ /*
++@@ -180,6 +181,170 @@
++ #endif
++ }
++ 
+++#ifdef ECM_BRIDGE_VLAN_FILTERING_ENABLE
+++/*
+++ * ecm_nss_common_vlan_filter_vid()
+++ *	The 802.1Q VID ci->vlan_filter recorded for `dev` in the two entries
+++ *	starting at `first`: 0 when neither names dev, -1 when the entry is not
+++ *	a usable 802.1Q VID.
+++ */
+++static inline int ecm_nss_common_vlan_filter_vid(struct ecm_db_connection_instance *ci,
+++						 struct net_device *dev, int first)
+++{
+++	struct ecm_db_connection_vlan_filter *vf;
+++	int i;
+++
+++	for (i = first; i < first + ECM_VLAN_FILTER_RULE_IFACE_MAX; i++) {
+++		vf = &ci->vlan_filter[i];
+++		if (!vf->is_valid || !vf->ii ||
+++		    ecm_db_iface_interface_identifier_get(vf->ii) != dev->ifindex) {
+++			continue;
+++		}
+++		if (vf->vlan_tpid != ETH_P_8021Q || !vf->vlan_tag || vf->vlan_tag >= VLAN_N_VID) {
+++			return -1;
+++		}
+++		return vf->vlan_tag;
+++	}
+++	return 0;
+++}
+++#endif
+++
+++/*
+++ * ecm_nss_common_dsa_rule_vid_get()
+++ *	The VID an NSS rule must carry on the conduit for the flow side whose
+++ *	innermost interface is `dev`: 0 to leave that side untagged, -1 when the
+++ *	connection must not be accelerated.
+++ *
+++ *	  - outside a VLAN-aware bridge: the tag_8021q VID from
+++ *	    ecm_nss_common_dsa_8021q_vid_get();
+++ *	  - a tag_8021q DSA user port of a VLAN-aware bridge: the bridge VLAN
+++ *	    this connection uses on that port, whether the port itself sends
+++ *	    it tagged or untagged. The CPU port is a tagged member of every
+++ *	    bridge VLAN (999-2762), so the conduit carries that tag in both
+++ *	    directions. ECM records the VLAN in ci->vlan_filter, but only the
+++ *	    SFE frontend ever read it: NSS rules went out with no VLAN, frames
+++ *	    from the switch kept their 802.1Q header through the NSS (most
+++ *	    Wi-Fi clients drop those), and frames towards the switch fell into
+++ *	    the CPU port's all-ports PVID.
+++ *
+++ *	The VLAN is taken only when both directions recorded the same VID for
+++ *	dev: flow egress and return ingress for the 'to' side (to_side), flow
+++ *	ingress and return egress for the 'from' side. They can disagree -
+++ *	ecm_db_connection_add_vlan_filter() carries the VID found for one side
+++ *	into the walk of the other, and br_fdb_find_vid_by_mac() returns the
+++ *	newest FDB entry for a MAC in any VLAN - for example a routed flow through the
+++ *	bridge master itself to a trunk port, or a host using one MAC on several
+++ *	VLANs. A VLAN-aware port without an agreeing VID is refused (-1) rather
+++ *	than left untagged, which would put it back in the all-ports PVID.
+++ */
+++static inline int ecm_nss_common_dsa_rule_vid_get(struct ecm_db_connection_instance *ci,
+++						  struct net_device *dev, bool to_side)
+++{
+++	int vid = ecm_nss_common_dsa_8021q_vid_get(dev);
+++#if IS_ENABLED(CONFIG_NET_DSA) && defined(ECM_BRIDGE_VLAN_FILTERING_ENABLE)
+++	struct dsa_port *dp;
+++	struct net_device *br;
+++	int ret_vid;
+++
+++	if (vid || !dsa_user_dev_check(dev)) {
+++		return vid;
+++	}
+++
+++	dp = dsa_port_from_netdev(dev);
+++	if (IS_ERR_OR_NULL(dp) || !dp->ds->tag_8021q_ctx) {
+++		return 0;
+++	}
+++
+++	br = dsa_port_bridge_dev_get(dp);
+++	if (!br || !br_vlan_enabled(br)) {
+++		return 0;
+++	}
+++	if (!ci->vlan_filter_valid || !ci->vlan_filter) {
+++		return -1;
+++	}
+++
+++	if (to_side) {
+++		vid = ecm_nss_common_vlan_filter_vid(ci, dev, ECM_VLAN_FILTER_RULE_FLOW_EGRESS1);
+++		ret_vid = ecm_nss_common_vlan_filter_vid(ci, dev, ECM_VLAN_FILTER_RULE_RET_INGRESS1);
+++	} else {
+++		vid = ecm_nss_common_vlan_filter_vid(ci, dev, ECM_VLAN_FILTER_RULE_FLOW_INGRESS1);
+++		ret_vid = ecm_nss_common_vlan_filter_vid(ci, dev, ECM_VLAN_FILTER_RULE_RET_EGRESS1);
+++	}
+++	if (vid <= 0 || vid != ret_vid) {
+++		return -1;
+++	}
+++#endif
+++	return vid;
+++}
+++
+++/*
+++ * ecm_nss_common_bridge_vlan_side_untagged()
+++ *	True when one flow side's primary VLAN tag came from a VLAN netdev on a
+++ *	VLAN-filtering bridge (br-lan.N) while the innermost interface of that
+++ *	side - the one the NSS really exchanges frames with - is a non-DSA
+++ *	bridge port that is an UNTAGGED member of that VLAN, such as a Wi-Fi
+++ *	VAP. Nothing on that side carries the tag, so a tag in the rule makes
+++ *	the NSS forward frames with a shifted L2 header: routed Wi-Fi <-> WAN
+++ *	traffic over br-lan.1 stalled as soon as ECM accelerated it.
+++ *
+++ *	DSA ports keep the stock behaviour: the conduit of a tag_8021q switch
+++ *	carries the bridge VID even for untagged ports.
+++ */
+++static inline bool ecm_nss_common_bridge_vlan_side_untagged(struct ecm_db_iface_instance *ifaces[], int32_t first)
+++{
+++	struct bridge_vlan_info vinfo;
+++	struct net_device *vdev;
+++	struct net_device *port;
+++	struct net_device *br;
+++	bool untagged = false;
+++	int32_t i;
+++	u16 vid;
+++
+++	for (i = first + 1; i < ECM_DB_IFACE_HEIRARCHY_MAX; i++) {
+++		if (ecm_db_iface_type_get(ifaces[i]) == ECM_DB_IFACE_TYPE_VLAN) {
+++			break;
+++		}
+++	}
+++	if (i >= ECM_DB_IFACE_HEIRARCHY_MAX) {
+++		return false;
+++	}
+++
+++	vdev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(ifaces[i]));
+++	if (!vdev) {
+++		return false;
+++	}
+++
+++	port = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(ifaces[first]));
+++	if (!port) {
+++		dev_put(vdev);
+++		return false;
+++	}
+++
+++	rcu_read_lock();
+++	if (!is_vlan_dev(vdev) || !netif_is_bridge_port(port)) {
+++		goto out;
+++	}
+++#if IS_ENABLED(CONFIG_NET_DSA)
+++	if (dsa_user_dev_check(port)) {
+++		goto out;
+++	}
+++#endif
+++	br = vlan_dev_real_dev(vdev);
+++	vid = vlan_dev_vlan_id(vdev);
+++	if (!netif_is_bridge_master(br) || !br_vlan_enabled(br) ||
+++	    netdev_master_upper_dev_get_rcu(port) != br) {
+++		goto out;
+++	}
+++	if (!br_vlan_get_info_rcu(port, vid, &vinfo)) {
+++		untagged = !!(vinfo.flags & BRIDGE_VLAN_INFO_UNTAGGED);
+++	}
+++out:
+++	rcu_read_unlock();
+++	dev_put(port);
+++	dev_put(vdev);
+++	return untagged;
+++}
+++
++ /*
++  * This macro converts ECM ip_addr_t to NSS IPv6 address
++  */
++--- a/frontends/nss/ecm_nss_ported_ipv4.c
+++++ b/frontends/nss/ecm_nss_ported_ipv4.c
++@@ -1077,6 +1077,31 @@
++ 	}
++ #endif
++ 
+++	/*
+++	 * A VLAN netdev on a VLAN-filtering bridge (br-lan.N) tagged this side,
+++	 * but when the innermost port is an untagged non-DSA member (a Wi-Fi VAP)
+++	 * no frame on that side carries the tag. See
+++	 * ecm_nss_common_bridge_vlan_side_untagged().
+++	 */
+++	if ((nircm->vlan_primary_rule.ingress_vlan_tag != ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    ecm_nss_common_bridge_vlan_side_untagged(from_ifaces, from_ifaces_first)) {
+++		nircm->vlan_primary_rule.ingress_vlan_tag = ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED;
+++		DEBUG_TRACE("%px: untagged bridge VLAN port, no ingress vlan tag\n", feci);
+++	}
+++	if ((nircm->vlan_primary_rule.egress_vlan_tag != ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    ecm_nss_common_bridge_vlan_side_untagged(to_ifaces, to_ifaces_first)) {
+++		nircm->vlan_primary_rule.egress_vlan_tag = ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED;
+++		DEBUG_TRACE("%px: untagged bridge VLAN port, no egress vlan tag\n", feci);
+++	}
+++	if ((nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)) {
+++		nircm->valid_flags &= ~NSS_IPV4_RULE_CREATE_VLAN_VALID;
+++	}
+++
++ 	if (ecm_nss_ipv4_vlan_passthrough_enable && !ecm_db_connection_is_routed_get(feci->ci) &&
++ 	   (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
++ 	   (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)) {
++@@ -1116,7 +1141,7 @@
++ 	 * leaves the rule alone.
++ 	 */
++ 	{
++-		uint16_t dsa_vid;
+++		int dsa_vid;
++ 		struct net_device *dsa_dev;
++ 
++ 		/*
++@@ -1130,12 +1155,18 @@
++ 		if (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
++ 			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(to_ifaces[to_ifaces_first]));
++ 		if (dsa_dev) {
++-			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dsa_vid = ecm_nss_common_dsa_rule_vid_get(feci->ci, dsa_dev, true);
++ 			dev_put(dsa_dev);
+++			if (dsa_vid < 0) {
+++				DEBUG_TRACE("%px: no consistent bridge VLAN on the DSA port\n", feci);
+++				ecm_db_connection_interfaces_deref(from_ifaces, from_ifaces_first);
+++				ecm_db_connection_interfaces_deref(to_ifaces, to_ifaces_first);
+++				goto ported_accel_bad_rule;
+++			}
++ 			if (dsa_vid) {
++ 				nircm->vlan_primary_rule.egress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
++ 				nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
++-				DEBUG_TRACE("%px: dsa egress vid: %u\n", feci, dsa_vid);
+++				DEBUG_TRACE("%px: dsa egress vid: %d\n", feci, dsa_vid);
++ 			}
++ 		}
++ 
++@@ -1143,12 +1174,18 @@
++ 		if (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
++ 			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(from_ifaces[from_ifaces_first]));
++ 		if (dsa_dev) {
++-			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dsa_vid = ecm_nss_common_dsa_rule_vid_get(feci->ci, dsa_dev, false);
++ 			dev_put(dsa_dev);
+++			if (dsa_vid < 0) {
+++				DEBUG_TRACE("%px: no consistent bridge VLAN on the DSA port\n", feci);
+++				ecm_db_connection_interfaces_deref(from_ifaces, from_ifaces_first);
+++				ecm_db_connection_interfaces_deref(to_ifaces, to_ifaces_first);
+++				goto ported_accel_bad_rule;
+++			}
++ 			if (dsa_vid) {
++ 				nircm->vlan_primary_rule.ingress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
++ 				nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
++-				DEBUG_TRACE("%px: dsa ingress vid: %u\n", feci, dsa_vid);
+++				DEBUG_TRACE("%px: dsa ingress vid: %d\n", feci, dsa_vid);
++ 			}
++ 		}
++ 	}
++--- a/frontends/nss/ecm_nss_ported_ipv6.c
+++++ b/frontends/nss/ecm_nss_ported_ipv6.c
++@@ -1039,6 +1039,31 @@
++ 	}
++ #endif
++ 
+++	/*
+++	 * A VLAN netdev on a VLAN-filtering bridge (br-lan.N) tagged this side,
+++	 * but when the innermost port is an untagged non-DSA member (a Wi-Fi VAP)
+++	 * no frame on that side carries the tag. See
+++	 * ecm_nss_common_bridge_vlan_side_untagged().
+++	 */
+++	if ((nircm->vlan_primary_rule.ingress_vlan_tag != ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    ecm_nss_common_bridge_vlan_side_untagged(from_ifaces, from_ifaces_first)) {
+++		nircm->vlan_primary_rule.ingress_vlan_tag = ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED;
+++		DEBUG_TRACE("%px: untagged bridge VLAN port, no ingress vlan tag\n", feci);
+++	}
+++	if ((nircm->vlan_primary_rule.egress_vlan_tag != ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    ecm_nss_common_bridge_vlan_side_untagged(to_ifaces, to_ifaces_first)) {
+++		nircm->vlan_primary_rule.egress_vlan_tag = ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED;
+++		DEBUG_TRACE("%px: untagged bridge VLAN port, no egress vlan tag\n", feci);
+++	}
+++	if ((nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
+++	    (nircm->vlan_secondary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)) {
+++		nircm->valid_flags &= ~NSS_IPV6_RULE_CREATE_VLAN_VALID;
+++	}
+++
++ 	if (ecm_nss_ipv6_vlan_passthrough_enable && !ecm_db_connection_is_routed_get(feci->ci) &&
++ 	   (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED) &&
++ 	   (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)) {
++@@ -1060,7 +1085,7 @@
++ 	 * PVID-0 fallback, gated by the slowest member port.
++ 	 */
++ 	{
++-		uint16_t dsa_vid;
+++		int dsa_vid;
++ 		struct net_device *dsa_dev;
++ 
++ 		/*
++@@ -1074,12 +1099,18 @@
++ 		if (nircm->vlan_primary_rule.egress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
++ 			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(to_ifaces[to_ifaces_first]));
++ 		if (dsa_dev) {
++-			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dsa_vid = ecm_nss_common_dsa_rule_vid_get(feci->ci, dsa_dev, true);
++ 			dev_put(dsa_dev);
+++			if (dsa_vid < 0) {
+++				DEBUG_TRACE("%px: no consistent bridge VLAN on the DSA port\n", feci);
+++				ecm_db_connection_interfaces_deref(from_ifaces, from_ifaces_first);
+++				ecm_db_connection_interfaces_deref(to_ifaces, to_ifaces_first);
+++				goto ported_accel_bad_rule;
+++			}
++ 			if (dsa_vid) {
++ 				nircm->vlan_primary_rule.egress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
++ 				nircm->valid_flags |= NSS_IPV6_RULE_CREATE_VLAN_VALID;
++-				DEBUG_TRACE("%px: dsa egress vid: %u\n", feci, dsa_vid);
+++				DEBUG_TRACE("%px: dsa egress vid: %d\n", feci, dsa_vid);
++ 			}
++ 		}
++ 
++@@ -1087,12 +1118,18 @@
++ 		if (nircm->vlan_primary_rule.ingress_vlan_tag == ECM_FRONT_END_VLAN_ID_NOT_CONFIGURED)
++ 			dsa_dev = dev_get_by_index(&init_net, ecm_db_iface_interface_identifier_get(from_ifaces[from_ifaces_first]));
++ 		if (dsa_dev) {
++-			dsa_vid = ecm_nss_common_dsa_8021q_vid_get(dsa_dev);
+++			dsa_vid = ecm_nss_common_dsa_rule_vid_get(feci->ci, dsa_dev, false);
++ 			dev_put(dsa_dev);
+++			if (dsa_vid < 0) {
+++				DEBUG_TRACE("%px: no consistent bridge VLAN on the DSA port\n", feci);
+++				ecm_db_connection_interfaces_deref(from_ifaces, from_ifaces_first);
+++				ecm_db_connection_interfaces_deref(to_ifaces, to_ifaces_first);
+++				goto ported_accel_bad_rule;
+++			}
++ 			if (dsa_vid) {
++ 				nircm->vlan_primary_rule.ingress_vlan_tag = (ETH_P_8021Q << 16) | dsa_vid;
++ 				nircm->valid_flags |= NSS_IPV6_RULE_CREATE_VLAN_VALID;
++-				DEBUG_TRACE("%px: dsa ingress vid: %u\n", feci, dsa_vid);
+++				DEBUG_TRACE("%px: dsa ingress vid: %d\n", feci, dsa_vid);
++ 			}
++ 		}
++ 	}
+diff --git a/qca-nss-ecm/patches/0030-ecm-db-defunct-on-policy-rule-changes.patch b/qca-nss-ecm/patches/0030-ecm-db-defunct-on-policy-rule-changes.patch
+new file mode 100644
+index 0000000..3b8fafb
+--- /dev/null
++++ b/qca-nss-ecm/patches/0030-ecm-db-defunct-on-policy-rule-changes.patch
+@@ -0,0 +1,166 @@
++ecm: defunct connections when policy routing rules change
++
++ECM builds a connection's NSS rule from the egress its packets took when it
++was accelerated. It defuncts connections on route add/del (the
++ip_rt/rt6 notifiers in ecm_db.c), on netdev, FDB and neighbour events, and
++on conntrack destroy. It has no notifier for "ip rule" changes, and
++conntrack mark events only reach the netlink classifier, which this build
++does not enable. Policy routing that changes only rules or marks therefore
++never moves an accelerated flow.
++
++This matters with multi-WAN policy routing such as mwan3 (fwmark rules to
++per-WAN tables). On a restart or failover the rules and the table routes are
++removed and re-added. The route events in that window defunct the
++connections, the next packets follow whatever routing is left, and ECM
++re-accelerates them there. If the last step restores the rules, nothing
++defuncts them again: the flows stay on the transient egress. For routed IPv6
++(no NAT, so no masquerade cleanup) that is the other WAN with the wrong
++source prefix, and the flow stalls until some unrelated event defuncts it.
++
++Reproduced on an RD03v2 with an mwan3-like setup: PPPoE plus a second WAN,
++fwmark rules to two tables, NAT66 on the second WAN, and the far end
++dropping wrong-prefix sources. The test removes the rules and the table
++defaults for 3 s, then restores the routes and finally the rules. Routed
++IPv6 upload over PPPoE then stayed at 0 Mbit/s for the rest of a 40 s run,
++while the far end kept dropping the flow's retransmits on the wrong WAN.
++With the routes restored last, or with the IPv6 front end stopped, the flows
++recovered as soon as routing was complete; "echo 1 > ecm_db/defunct_all"
++also cleared it.
++
++Register a FIB notifier and, on FIB_EVENT_RULE_ADD/DEL, defunct all
++connections of the rule's family, the same action the route notifiers take.
++FIB notifiers are called from an atomic notifier chain, so the event only
++sets a per-family bit and schedules a work item; a burst of rule changes
++collapses into a few defunct passes, and a change during a pass schedules
++another one after it. The registration dump of the existing rules schedules
++one pass at load, while the database is still empty. ECM logs one line when
++the notifier is registered; if registration fails it logs a warning and
++carries on as before.
++
++--- a/ecm_db/ecm_db.c
+++++ b/ecm_db/ecm_db.c
++@@ -33,6 +33,8 @@
++ #include <asm/uaccess.h>	/* for put_user */
++ #include <net/ipv6.h>
++ #include <net/ip6_route.h>
+++#include <net/fib_notifier.h>
+++#include <linux/workqueue.h>
++ #include <linux/inet.h>
++ #include <linux/in.h>
++ #include <linux/udp.h>
++@@ -427,6 +429,85 @@
++ #endif
++ 
++ /*
+++ * Policy routing rule changes.
+++ *
+++ * An accelerated connection keeps the egress its packets took when it was
+++ * accelerated, and the route notifiers above defunct connections only when a
+++ * route changes. Adding or deleting an "ip rule" (multi-WAN managers such as
+++ * mwan3 do this when they start, stop or fail over) can move a flow to
+++ * another interface with no route event at all, so the connection stays on
+++ * its old path. A connection re-accelerated while the rules were being
+++ * rewritten keeps the path it had in that window, possibly a WAN that drops
+++ * its source prefix, until something else defuncts it.
+++ *
+++ * Defunct all connections of the rule's family whenever a rule is added or
+++ * deleted, so their next packets are routed with the current rules. FIB
+++ * notifiers run in atomic context, so the defunct runs from a work item, and
+++ * a burst of rule changes collapses into a few passes.
+++ */
+++#define ECM_DB_FIB_RULE_PENDING_IPV4 0
+++#define ECM_DB_FIB_RULE_PENDING_IPV6 1
+++static unsigned long ecm_db_fib_rule_pending;
+++static bool ecm_db_fib_rule_registered;
+++
+++/*
+++ * ecm_db_fib_rule_work_fn()
+++ *	Defunct the connections of each family that had a rule change.
+++ */
+++static void ecm_db_fib_rule_work_fn(struct work_struct *work)
+++{
+++	if (test_and_clear_bit(ECM_DB_FIB_RULE_PENDING_IPV4, &ecm_db_fib_rule_pending)) {
+++		DEBUG_TRACE("policy rule change v4, defunct all IPv4 connections\n");
+++		ecm_front_end_ipv4_stop(1);
+++		ecm_db_connection_defunct_ip_version(4);
+++		ecm_front_end_ipv4_stop(0);
+++	}
+++#ifdef ECM_IPV6_ENABLE
+++	if (test_and_clear_bit(ECM_DB_FIB_RULE_PENDING_IPV6, &ecm_db_fib_rule_pending)) {
+++		DEBUG_TRACE("policy rule change v6, defunct all IPv6 connections\n");
+++		ecm_front_end_ipv6_stop(1);
+++		ecm_db_connection_defunct_ip_version(6);
+++		ecm_front_end_ipv6_stop(0);
+++	}
+++#endif
+++}
+++
+++static DECLARE_WORK(ecm_db_fib_rule_work, ecm_db_fib_rule_work_fn);
+++
+++/*
+++ * ecm_db_fib_rule_event()
+++ *	FIB notifier callback: note which family had a rule added or deleted.
+++ */
+++static int ecm_db_fib_rule_event(struct notifier_block *nb, unsigned long event, void *ptr)
+++{
+++	struct fib_notifier_info *info = ptr;
+++
+++	if ((event != FIB_EVENT_RULE_ADD) && (event != FIB_EVENT_RULE_DEL)) {
+++		return NOTIFY_DONE;
+++	}
+++
+++	switch (info->family) {
+++	case AF_INET:
+++		set_bit(ECM_DB_FIB_RULE_PENDING_IPV4, &ecm_db_fib_rule_pending);
+++		break;
+++#ifdef ECM_IPV6_ENABLE
+++	case AF_INET6:
+++		set_bit(ECM_DB_FIB_RULE_PENDING_IPV6, &ecm_db_fib_rule_pending);
+++		break;
+++#endif
+++	default:
+++		return NOTIFY_DONE;
+++	}
+++
+++	schedule_work(&ecm_db_fib_rule_work);
+++	return NOTIFY_DONE;
+++}
+++
+++static struct notifier_block ecm_db_fib_rule_nb = {
+++	.notifier_call = ecm_db_fib_rule_event,
+++};
+++
+++/*
++  * ecm_db_init()
++  */
++ int ecm_db_init(struct dentry *dentry)
++@@ -502,6 +583,17 @@
++ #ifdef ECM_IPV6_ENABLE
++ 	rt6_register_notifier(&ecm_db_ip6route_table_update_nb);
++ #endif
+++
+++	/*
+++	 * register for policy routing rule changes. Without it ECM still works,
+++	 * it just does not re-route accelerated flows when only a rule changes.
+++	 */
+++	if (register_fib_notifier(&init_net, &ecm_db_fib_rule_nb, NULL, NULL)) {
+++		printk(KERN_WARNING "ECM: failed to register the FIB rule notifier, policy rule changes will not defunct connections\n");
+++	} else {
+++		ecm_db_fib_rule_registered = true;
+++		printk(KERN_INFO "ECM: policy routing rule changes defunct accelerated connections\n");
+++	}
++ 	return 0;
++ 
++ init_cleanup_4:
++@@ -536,6 +628,11 @@
++ #ifdef ECM_IPV6_ENABLE
++ 	rt6_unregister_notifier(&ecm_db_ip6route_table_update_nb);
++ #endif
+++	if (ecm_db_fib_rule_registered) {
+++		unregister_fib_notifier(&init_net, &ecm_db_fib_rule_nb);
+++		ecm_db_fib_rule_registered = false;
+++	}
+++	cancel_work_sync(&ecm_db_fib_rule_work);
++ 	ecm_db_connection_defunct_all();
++ 
++ 	/*
