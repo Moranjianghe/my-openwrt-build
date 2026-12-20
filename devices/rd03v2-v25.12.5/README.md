@@ -2,6 +2,14 @@
 
 This is a separate recipe for the Qualcomm Xiaomi AX3000T RD03v2 (IPQ5018 + QCN6122, AN8855, 256 MiB), not the MediaTek variant. It preserves the existing repository recipe and CI defaults. It includes wired NSS/ECM and PPPoE, dual-band ath11k wifili offload, LuCI and NSS 12.5 LOW. Mesh, regulatory overrides, and extra NFC/watchdog services are not enabled. Do not override the platform upgrade guards.
 
+## Configuration provenance and country selection
+
+The [ADCDS RD03v2 releases](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/releases) were a reference for this port. [v1.14](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/tree/47cb604e5ec938d359d47e7e2132b8897a5d1a68) supplied the board data pinned in `sources.lock`. Other settings may have been informed by that project, but this is not a copy of its release configuration.
+
+`ATH_USER_REGD` is a local difference. ADCDS v1.14's [ath.mk](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/blob/v1.14/files/package/kernel/mac80211/ath.mk#L87-L89) defaults it to `y`, and neither its [build script](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/blob/v1.14/build.sh) nor its NSS config fragment disables it. Its [GB investigation](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/blob/v1.14/docs/regulatory-gb-5ghz.md) describes forwarding country requests to the firmware. Earlier local NSS configurations also had it enabled. Commit `493cf3d` preserved the tested AP-only configuration with the option disabled in [config.diff](config.diff#L5) and enforced that choice in the [build script](../../scripts/build-rd03v2-v25.12.5.sh#L40). The original reason for disabling it is undocumented; there is no evidence that NSS requires it.
+
+In the tested build, `CPTCFG_ATH_REG_DYNAMIC_USER_REG_HINTS` was also unset. The ath11k notifier in backports 6.18.26 (`drivers/net/wireless/ath/ath11k/reg.c`) returns before forwarding user country requests. Check each self-managed PHY with `iw reg get`, not just the global entry. On the tested router both PHYs reported US while UCI and the global domain showed NZ. This does not establish a firmware or board-data lock.
+
 ## Build
 
 On a Linux host with OpenWrt build prerequisites, run from the repository root:
