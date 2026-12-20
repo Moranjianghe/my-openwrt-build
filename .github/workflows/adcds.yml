@@ -130,6 +130,7 @@ jobs:
           rm -rf "$assets"
           mkdir -p "$assets"
           cp "$out"/openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-* "$assets/"
+          cp "$out"/*.manifest "$assets/"
           cp "$out"/config.buildinfo "$out"/feeds.buildinfo "$out"/version.buildinfo "$out"/profiles.json "$assets/"
           cp "$out"/sha256sums "$assets/openwrt-sha256sums.txt"
           kver=$(basename "$(ls "$out"/packages/kernel-*.apk | head -n1)" .apk)
