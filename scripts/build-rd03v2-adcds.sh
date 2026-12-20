@@ -73,6 +73,64 @@ for service in nfc rd03v2-watchdog nss-bufpool; do
     test -x "target/linux/qualcommax/ipq50xx/base-files/etc/init.d/$service"
 done
 [[ $mode == build ]] || exit 0
-make -j"${JOBS:-$(nproc)}" IGNORE_ERRORS='n m' BUILD_LOG=1
+jobs=${JOBS:-$(nproc)}
+
+report_failures() {
+    local report=$w/build-failure.log
+    local line dir
+    {
+        echo '=== Failed packages ==='
+        cat logs/package/error.txt 2>/dev/null || true
+        if [[ -f logs/package/error.txt ]]; then
+            while IFS= read -r line; do
+                case $line in
+                    *'ERROR: '*' failed to build'*)
+                        dir=${line#*ERROR: }
+                        dir=${dir%% failed to build*}
+                        if [[ -f logs/$dir/compile.txt ]]; then
+                            echo "=== Last 120 lines of logs/$dir/compile.txt ==="
+                            tail -n 120 "logs/$dir/compile.txt"
+                        fi
+                        ;;
+                esac
+            done < logs/package/error.txt
+        fi
+    } > "$report"
+    cat "$report" >&2
+    echo "Failure report written to $report" >&2
+}
+
+if [[ ${ADCDS_DOWNLOAD:-0} == 1 ]]; then
+    downloaded=
+    for attempt in 1 2 3; do
+        echo "Download attempt $attempt"
+        if make -j"$jobs" download IGNORE_ERRORS='n m' BUILD_LOG=1; then
+            downloaded=1
+            break
+        fi
+        echo "Download attempt $attempt failed" >&2
+    done
+    if [[ -z $downloaded ]]; then
+        report_failures
+        exit 1
+    fi
+fi
+
+attempts=${ADCDS_BUILD_ATTEMPTS:-1}
+[[ $attempts =~ ^[0-9]+$ && $attempts -ge 1 ]] || { echo 'ADCDS_BUILD_ATTEMPTS must be a positive integer' >&2; exit 2; }
+attempt=1
+while true; do
+    if make -j"$jobs" IGNORE_ERRORS='n m' BUILD_LOG=1; then
+        break
+    fi
+    report_failures
+    if [[ $attempt -ge $attempts ]]; then
+        echo "Build failed after $attempt attempt(s)" >&2
+        exit 1
+    fi
+    attempt=$((attempt + 1))
+    echo "Retrying the build incrementally (attempt $attempt of $attempts)" >&2
+done
+
 printf 'Images: %s/bin/targets/qualcommax/ipq50xx\n' "$PWD"
 find logs -name error.txt -print

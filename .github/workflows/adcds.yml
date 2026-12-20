@@ -59,6 +59,8 @@ jobs:
       - name: Build the full ADCDS profile
         env:
           JOBS: ${{ github.event.inputs.jobs }}
+          ADCDS_DOWNLOAD: '1'
+          ADCDS_BUILD_ATTEMPTS: '3'
         run: |
           set -euo pipefail
           bash scripts/build-rd03v2-adcds.sh build
@@ -81,6 +83,15 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build failure report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: adcds-failure-${{ github.sha }}
+          path: work/rd03v2-adcds.*/build-failure.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect release assets
         id: collect
