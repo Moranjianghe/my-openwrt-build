@@ -8,6 +8,26 @@ Experimental device ports on pinned upstream OpenWrt, with hardware-specific acc
 
 The [separate RD03v2 25.12.5 recipe](devices/rd03v2-v25.12.5/README.md) records the AP-only dual-band wifili, wired NSS and LuCI build tested on hardware. See its validation scope and build command. The default recipe and automated builds below are unchanged.
 
+## Full ADCDS v1.14 NSS profile (experimental)
+
+For the full [ADCDS v1.14](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/tree/v1.14) feature set, use the separate [build entry point](scripts/build-rd03v2-adcds.sh). It runs the pinned upstream build scripts with NSS, the pinned qosmio Wi-Fi donor and `KMODS=1` on OpenWrt snapshot `25ee126`, **not 25.12.5**. It does not change the nightly or AP-only recipes. Use the prerequisites below plus Python 3. To prepare and check the configuration without compiling:
+
+```bash
+bash scripts/build-rd03v2-adcds.sh configure
+```
+
+The script looks for pinned commits in existing `work/port-25.12/` checkouts first, then in `work/adcds-cache/`. Only missing revisions require a GitHub fetch (up to three attempts using your Git/proxy settings). Each run checks out clean copies before applying overlays. Build mode also seeds `dl/` from `work/port-25.12/wifi-ap-25.12.5/dl/` when present. Missing source archives still require network access.
+
+To build in a fresh workspace (allow several hours):
+
+```bash
+JOBS=4 bash scripts/build-rd03v2-adcds.sh build
+```
+
+This profile includes 802.11s NSS mesh, full wpad, country selection, ADCDS's UK regulatory fix, LuCI, NFC, the radio watchdog and NSS buffer management. **The upstream NFC service clears the tag by default on boot**; Wi-Fi credential sharing is opt-in. No private profile is imported. Optional kernel modules and AmneziaWG are packaged separately, not installed by default. Check the reported package errors and use modules only from the matching build.
+
+The standard RAM installer has Wi-Fi off. The optional beaconing installer and release archive are separate upstream packaging steps, not run here. Follow the [v1.14 installation and recovery instructions](https://github.com/ADCDS/openwrt-xiaomi-ax3000t-rd03v2/blob/v1.14/docs/installation-and-usage.md); do not assume in-place upgrades from another recipe are safe.
+
 ## Build
 
 Use an unprivileged Linux account, a case-sensitive filesystem, Git, curl and the [OpenWrt build prerequisites](https://openwrt.org/docs/guide-developer/toolchain/install-buildsystem). Use a checkout path without spaces. Each invocation creates a separate workspace under `work/`. The source commits and board data are pinned; the host toolchain is not, and byte-for-byte reproducibility has not been tested.
