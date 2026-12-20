@@ -57,9 +57,12 @@ The workflows run in the public repository with the default `GITHUB_TOKEN`. No s
 | [build](.github/workflows/build.yml) | pull request, manual dispatch | configuration check, or a seven-day artifact |
 | [nightly](.github/workflows/nightly.yml) | 02:00 Asia/Shanghai, after a day with pushes to `main` | rolling `nightly` prerelease and artifact |
 | [release](.github/workflows/release.yml) | push of a `v*` tag | release with the image, manifest and checksums |
+| [adcds](.github/workflows/adcds.yml) | manual dispatch | seven-day artifact of the full ADCDS profile, optional `adcds-*` prerelease |
 | [upstream](.github/workflows/upstream.yml) | daily | issue when `openwrt-25.12` gains a newer `v25.12.x` tag |
 
 The nightly run checks GitHub's push events for `main` in the preceding 24 hours. Events can be delayed; use manual dispatch on `main` if the scheduled build misses a push. The workflow replaces the assets of the `nightly` prerelease instead of creating a tag per build, so one download URL stays valid. Both releases and artifacts include `patches.sha256` and `sha256sums`.
+
+The `adcds` workflow builds the full ADCDS v1.14 profile (NSS and NSS Wi-Fi, `KMODS=1`) from the same pinned sources as [the ADCDS build entry point](scripts/build-rd03v2-adcds.sh). It does not replace the default recipe used by `build`, `nightly` or `release`. Its optional prerelease requires an `adcds-` tag, so the `v*` release workflow is not triggered. The asset set omits the beaconing `-wifi` initramfs pair produced by ADCDS's own release tooling, and the cloud-built images are experimental.
 
 The `upstream` workflow only reports new stable tags. It never rewrites `sources.lock`: the patch series is tied to one OpenWrt base, and the pinned snapshot and `openwrt-25.12` do not share a kernel series (Linux 6.18 against 6.12). Bumping a pin is a manual rebase followed by `scripts/build.sh configure` and `scripts/build.sh build`.
 

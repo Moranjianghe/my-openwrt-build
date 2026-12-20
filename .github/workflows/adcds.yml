@@ -1,0 +1,233 @@
+name: RD03v2 ADCDS full build
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create or update a prerelease
+        required: true
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      tag:
+        description: Release tag, required when publish=true; must start with adcds-
+        required: false
+        type: string
+      jobs:
+        description: Parallel make jobs
+        required: false
+        default: '4'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adcds-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/share/chromium /opt/microsoft /usr/share/swift \
+            /usr/local/.ghcup
+          sudo apt-get clean
+          df -h
+
+      - name: Install OpenWrt build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex gawk gettext git \
+            libncurses-dev libssl-dev python3 python3-dev python3-setuptools \
+            rsync swig unzip zlib1g-dev file wget zstd libelf-dev
+
+      - name: Build the full ADCDS profile
+        env:
+          JOBS: ${{ github.event.inputs.jobs }}
+        run: |
+          set -euo pipefail
+          bash scripts/build-rd03v2-adcds.sh build
+
+      - name: Record ignored package failures
+        if: always()
+        run: |
+          set -u
+          shopt -s nullglob
+          files=(work/rd03v2-adcds.*/port/openwrt/logs/*/error.txt)
+          {
+            echo "### Ignored package build failures"
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo
+              echo "None recorded (or the build stopped before packaging)."
+            else
+              echo
+              echo '```'
+              grep -h 'failed to build' "${files[@]}" 2>/dev/null | sort -u || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect release assets
+        id: collect
+        env:
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          workspaces=(work/rd03v2-adcds.*)
+          if [ "${#workspaces[@]}" -ne 1 ]; then
+            echo "Expected one ADCDS workspace, found ${#workspaces[@]}" >&2
+            exit 1
+          fi
+          ws=${workspaces[0]}
+          tree=$ws/port/openwrt
+          out=$tree/bin/targets/qualcommax/ipq50xx
+          test -d "$out"
+          (cd "$out" && sha256sum -c sha256sums)
+          for f in \
+            openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-initramfs-factory.ubi \
+            openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-initramfs-uImage.itb \
+            openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-squashfs-factory.ubi \
+            openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-squashfs-sysupgrade.bin; do
+            test -s "$out/$f"
+          done
+          grep -Fxq 'CONFIG_ALL_KMODS=y' "$out/config.buildinfo"
+          grep -Fxq 'CONFIG_ATH11K_NSS_MESH_SUPPORT=y' "$out/config.buildinfo"
+          manifest=$(ls "$out"/*.manifest)
+          for pkg in kmod-qca-nss-drv kmod-qca-nss-drv-pppoe kmod-qca-nss-drv-wifi-meshmgr wpad-mbedtls; do
+            grep -q "^$pkg " "$manifest"
+          done
+          nkmods=$(find "$tree/staging_dir/packages/qualcommax" -maxdepth 1 -name 'kmod-*.apk' | wc -l)
+          test "$nkmods" -ge 500
+          assets=$RUNNER_TEMP/adcds-release
+          rm -rf "$assets"
+          mkdir -p "$assets"
+          cp "$out"/openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-* "$assets/"
+          cp "$out"/config.buildinfo "$out"/feeds.buildinfo "$out"/version.buildinfo "$out"/profiles.json "$assets/"
+          cp "$out"/sha256sums "$assets/openwrt-sha256sums.txt"
+          kver=$(basename "$(ls "$out"/packages/kernel-*.apk | head -n1)" .apk)
+          kver=${kver#kernel-}
+          tmp=$(mktemp -d)
+          {
+            echo "tag=${TAG:-cloud}"
+            echo "flavour=adcds-full (NSS + NSS Wi-Fi)"
+            echo "kernel=$kver"
+            echo "openwrt=$(cat "$out/version.buildinfo")"
+            echo "packages=$nkmods"
+            echo
+            echo "These packages install ONLY on the image from this same build."
+            echo "The index is signed with that image's own key."
+            echo
+            echo "Serve this directory from your PC and install over the network:"
+            echo
+            echo "  python3 -m http.server 8000"
+            echo
+            echo "  # on the router (the NAND system, NOT the RAM initramfs):"
+            echo "  apk add --repositories-file /dev/null \\"
+            echo "          --repository http://<pc-ip>:8000/packages.adb kmod-<name>"
+          } > "$tmp/VERSION"
+          tar -czhf "$assets/openwrt-qualcommax-ipq50xx-xiaomi_mi-router-ax3000t-v2-kmods.tar.gz" \
+            -C "$tree/staging_dir/packages/qualcommax" . -C "$tmp" VERSION
+          rm -rf "$tmp"
+          bash "$ws/port/tools/mknand-support.sh" "$tree" > "$assets/nand-support.txt"
+          {
+            echo "repository=$GITHUB_REPOSITORY"
+            echo "commit=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF"
+            echo "workflow=$GITHUB_WORKFLOW"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "profile=NSS=1 KMODS=1 WIFI_NSS_DONOR"
+            echo "base_openwrt=$(awk '$1 == "checkout" && $2 == "base" { print $4 }' scripts/build-rd03v2-adcds.sh)"
+            echo "adcds_port=$(awk '$1 == "checkout" && $2 == "port" { print $4 }' scripts/build-rd03v2-adcds.sh)"
+            echo "wifi_donor=$(awk '$1 == "checkout" && $2 == "donor" { print $4 }' scripts/build-rd03v2-adcds.sh)"
+            echo "nss_packages=$(awk '$1 == "checkout" && $2 == "base/feeds/nss_packages" { print $4 }' scripts/build-rd03v2-adcds.sh)"
+            echo "built_utc=$(date -u +%FT%TZ)"
+          } > "$assets/provenance.txt"
+          for key in base_openwrt adcds_port wifi_donor nss_packages; do
+            grep -Eq "^$key=[0-9a-f]{40}$" "$assets/provenance.txt"
+          done
+          (cd "$assets" && sha256sum * > sha256sums.txt)
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
+          echo "kmods=$nkmods" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ADCDS build"
+            echo
+            echo "- sysupgrade: $(sha256sum "$out"/*-squashfs-sysupgrade.bin | awk '{print $1}')"
+            echo "- kmods: $nkmods"
+            echo "- files: $(find "$assets" -maxdepth 1 -type f | wc -l)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$assets"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: adcds-full-${{ github.sha }}
+          path: ${{ runner.temp }}/adcds-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish prerelease
+        if: github.event.inputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+          ASSETS: ${{ runner.temp }}/adcds-release
+        run: |
+          set -euo pipefail
+          test -n "${TAG:-}" || { echo 'publish=true requires the tag input' >&2; exit 1; }
+          case "$TAG" in
+            adcds-*) ;;
+            *) echo 'The tag must start with adcds-; v* belongs to the default release workflow.' >&2; exit 1 ;;
+          esac
+          notes=$RUNNER_TEMP/notes.md
+          cat > "$notes" <<EOF
+          Cloud-built **ADCDS v1.14 full** image for the Xiaomi Mi Router AX3000T v2 (RD03v2).
+
+          **Experimental. Do not flash without a tested recovery path.**
+
+          Built from repository commit \`$GITHUB_SHA\`.
+
+          Profile: \`NSS=1\`, \`KMODS=1\`, \`WIFI_NSS_DONOR\`. This is the full ADCDS NSS Wi-Fi image, not the default 6.18 recipe and not the 25.12.5 AP-only recipe.
+
+          Flash only from the RAM-booted initramfs. The installed system refuses an in-place sysupgrade. The \`*-kmods.tar.gz\` package repository pairs with this image only. The \`-wifi\` beaconing initramfs pair is not part of this asset set.
+
+          Assets:
+          EOF
+          {
+            echo
+            echo '```'
+            (cd "$ASSETS" && ls)
+            echo '```'
+            echo
+            echo 'Build provenance:'
+            echo
+            echo '```'
+            cat "$ASSETS/provenance.txt"
+            echo '```'
+            echo
+            echo 'Verify `sha256sums.txt` before flashing.'
+          } >> "$notes"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSETS"/* --clobber
+            gh release edit "$TAG" --title "RD03v2 ADCDS full build $TAG" \
+              --notes-file "$notes" --prerelease
+          else
+            gh release create "$TAG" "$ASSETS"/* --prerelease \
+              --title "RD03v2 ADCDS full build $TAG" --notes-file "$notes" \
+              --target "$GITHUB_SHA"
+          fi
