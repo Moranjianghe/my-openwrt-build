@@ -59,6 +59,7 @@ jobs:
       - name: Build the full ADCDS profile
         env:
           JOBS: ${{ github.event.inputs.jobs }}
+          ADCDS_WORKDIR: ${{ github.workspace }}/work/rd03v2-adcds
           ADCDS_DOWNLOAD: '1'
           ADCDS_BUILD_ATTEMPTS: '3'
         run: |
@@ -70,7 +71,7 @@ jobs:
         run: |
           set -u
           shopt -s nullglob
-          files=(work/rd03v2-adcds.*/port/openwrt/logs/*/error.txt)
+          files=(work/rd03v2-adcds/port/openwrt/logs/*/error.txt)
           {
             echo "### Ignored package build failures"
             if [ "${#files[@]}" -eq 0 ]; then
@@ -89,7 +90,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: adcds-failure-${{ github.sha }}
-          path: work/rd03v2-adcds.*/build-failure.log
+          path: work/rd03v2-adcds/build-failure.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -100,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          workspaces=(work/rd03v2-adcds.*)
+          workspaces=(work/rd03v2-adcds)
           if [ "${#workspaces[@]}" -ne 1 ]; then
             echo "Expected one ADCDS workspace, found ${#workspaces[@]}" >&2
             exit 1

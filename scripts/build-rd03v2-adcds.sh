@@ -5,7 +5,19 @@ root=$(realpath "$(dirname "$0")/..")
 mode=${1:-build}
 case $mode in configure|build) ;; *) echo "Usage: $0 [configure|build]" >&2; exit 2;; esac
 mkdir -p "$root/work"
-w=$(mktemp -d "$root/work/rd03v2-adcds.XXXXXXXX")
+# OpenWrt rejects Python program installs whose shebang would exceed 124
+# characters, so the host python path must stay short. The default workspace
+# name is short enough on a developer machine, but a GitHub Actions checkout
+# has a long root, and the mktemp name adds more. Set ADCDS_WORKDIR to a fixed,
+# short workspace path to keep that check happy; the directory is removed and
+# recreated so no stale checkout can trip the build.
+if [[ -n ${ADCDS_WORKDIR:-} ]]; then
+    w=$(realpath "$ADCDS_WORKDIR")
+    rm -rf "$w"
+    mkdir -p "$w"
+else
+    w=$(mktemp -d "$root/work/rd03v2-adcds.XXXXXXXX")
+fi
 printf 'Workspace: %s\n' "$w"
 
 legacy=$root/work/port-25.12
@@ -74,6 +86,23 @@ for service in nfc rd03v2-watchdog nss-bufpool; do
 done
 [[ $mode == build ]] || exit 0
 jobs=${JOBS:-$(nproc)}
+
+# OpenWrt's CheckHostPythonShebang rejects host python paths longer than 124
+# characters before Python packages can install. Check it here so a path that
+# will fail the build surfaces immediately instead of after an hour of
+# compiling (e.g. GitHub Actions' longer checkout root).
+pyver=$(sed -n 's/^PYTHON3_VERSION_MAJOR:=//p; s/^PYTHON3_VERSION_MINOR:=//p' \
+    feeds/packages/lang/python/python3-version.mk | paste -sd. -)
+host_py_path=$PWD/staging_dir/hostpkg/bin/python$pyver
+if (( ${#host_py_path} > 124 )); then
+    {
+        echo "Host python path is ${#host_py_path} characters: $host_py_path"
+        echo 'OpenWrt rejects Python program installs whose shebang would exceed'
+        echo '124 characters, so packages such as python3-smbus would fail.'
+        echo 'Set ADCDS_WORKDIR to a shorter workspace path and retry.'
+    } >&2
+    exit 1
+fi
 
 report_failures() {
     local report=$w/build-failure.log
