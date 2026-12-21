@@ -244,3 +244,9 @@ jobs:
               --title "RD03v2 ADCDS full build $TAG" --notes-file "$notes" \
               --target "$GITHUB_SHA"
           fi
+          # `gh release edit` leaves the tag at the commit that first created the
+          # release. Move it so the tag and the published notes agree, the same
+          # way the nightly workflow does.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+            -f sha="$GITHUB_SHA" -F force=true >/dev/null || \
+            echo 'Could not move the tag.' >> "$GITHUB_STEP_SUMMARY"
